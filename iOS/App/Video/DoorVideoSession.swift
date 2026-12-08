@@ -126,6 +126,14 @@ public final class DoorVideoSession: NSObject {
     private static let stunHost = "stun.cloud.comelitgroup.com"
     private static let stunPort = 3478
 
+    /// Upper bound on the STUN host DNS lookup (bead gateopener-nq7: a
+    /// blocking `getaddrinfo` on the main actor stalled on cellular and the
+    /// iOS watchdog killed the app, 0x8BADF00D). Healthy resolution takes
+    /// tens of ms; 2s sits under the 3s STUN fail-fast (gateopener-kgx.14)
+    /// and the page's 15s ICE-gather cap. On timeout resolution is treated
+    /// as failed (`[]`) and the hostname-form STUN entry is still injected.
+    private static let stunResolveTimeout: TimeInterval = 2
+
     /// Per-attempt bound on the `rtc/offer` PUT, matching macOS's
     /// `DoorVideoSession.putOfferOnce` exactly. `internal` (not `private`)
     /// so `@testable import GateOpener` test targets can assert the built
@@ -672,7 +680,10 @@ public final class DoorVideoSession: NSObject {
 
         guard !hasStopped else { return }
 
-        let resolvedStunAddresses = IceServerList.resolveStunAddresses(host: Self.stunHost)
+        let resolvedStunAddresses = await IceServerList.resolveStunAddresses(
+            host: Self.stunHost, timeout: Self.stunResolveTimeout
+        )
+        guard !hasStopped else { return }
         let iceServerURLs = IceServerList.urls(host: Self.stunHost, port: Self.stunPort, resolved: resolvedStunAddresses)
         let pathSummary = Self.currentPathSummary()
         Self.logger.info("STUN ICE servers: \(iceServerURLs, privacy: .public); path: \(pathSummary, privacy: .public)")

@@ -54,6 +54,56 @@ public enum IceServerList {
         return addresses
     }
 
+    /// Async, time-bounded variant of `resolveStunAddresses(host:)` (bead
+    /// gateopener-nq7). `getaddrinfo` blocks with no cancellation; calling
+    /// it on the main actor froze the UI on a stalled cellular resolver
+    /// until the iOS watchdog killed the app (0x8BADF00D).
+    ///
+    /// `resolver` runs on a dedicated background `Thread` (never the
+    /// caller's actor, never a cooperative-pool thread). The continuation is
+    /// resumed exactly once by whichever of {resolver finished, `timeout`
+    /// elapsed} happens first (an `NSLock`-guarded one-shot); the loser is a
+    /// no-op. On timeout this returns `[]` (same as a resolution failure)
+    /// and the still-blocked thread is ABANDONED, not joined: it finishes
+    /// whenever `getaddrinfo` returns and its result is discarded.
+    public nonisolated static func resolveStunAddresses(
+        host: String,
+        timeout: TimeInterval,
+        resolver: @escaping @Sendable (String) -> [(family: Int32, address: String)] = { resolveStunAddresses(host: $0) }
+    ) async -> [(family: Int32, address: String)] {
+        await withCheckedContinuation { (continuation: CheckedContinuation<[(family: Int32, address: String)], Never>) in
+            let once = ResumeOnce(continuation)
+            let thread = Thread {
+                once.resume(with: resolver(host))
+            }
+            thread.name = "IceServerList.resolveStunAddresses"
+            thread.stackSize = 512 * 1024
+            thread.start()
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                once.resume(with: [])
+            }
+        }
+    }
+
+    /// One-shot guard around a continuation: the first `resume(with:)` wins,
+    /// later calls are no-ops.
+    private final class ResumeOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<[(family: Int32, address: String)], Never>?
+
+        init(_ continuation: CheckedContinuation<[(family: Int32, address: String)], Never>) {
+            self.continuation = continuation
+        }
+
+        func resume(with value: [(family: Int32, address: String)]) {
+            lock.lock()
+            let c = continuation
+            continuation = nil
+            lock.unlock()
+            c?.resume(returning: value)
+        }
+    }
+
     /// Google STUN fallback servers, appended AFTER every Comelit entry in
     /// `urls(host:port:resolved:)`. The official Comelit app also uses
     /// `stun1`/`stun2.l.google.com` (memory

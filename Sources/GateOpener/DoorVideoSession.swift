@@ -132,6 +132,15 @@ public final class DoorVideoSession: NSObject {
     private static let stunHost = "stun.cloud.comelitgroup.com"
     private static let stunPort = 3478
 
+    /// Upper bound on the STUN host DNS lookup in `runGatheringBranch`
+    /// (bead gateopener-nq7). Healthy resolution takes tens of ms; 2s sits
+    /// under the 3s STUN fail-fast (gateopener-kgx.14) and the page's 15s
+    /// ICE-gather cap, and branch B runs concurrently with branch A's
+    /// ~2-8s cloud calls, so a timeout adds no latency on a healthy
+    /// network. On timeout resolution is treated as failed (`[]`); the
+    /// hostname-form STUN entry is still injected.
+    private static let stunResolveTimeout: TimeInterval = 2
+
     /// `WKWebView` is exposed directly (rather than wrapping it in a custom
     /// `NSView`/`AVSampleBufferDisplayLayer` bridge) because the video is
     /// already rendered by WebKit into a `<video>` element inside the page
@@ -391,7 +400,8 @@ public final class DoorVideoSession: NSObject {
         return .success(token: token, endpointId: endpointId)
     }
 
-    /// Branch B: resolves Comelit's STUN host to IPs, loads
+    /// Branch B: resolves Comelit's STUN host to IPs (off the main actor,
+    /// bounded by `stunResolveTimeout`; bead gateopener-nq7), loads
     /// `door-video.html` into `contentView` (awaiting the SAME
     /// `pageLoadContinuation` the navigation delegate resumes today),
     /// injects the resolved ICE server URLs, then negotiates the
@@ -417,7 +427,13 @@ public final class DoorVideoSession: NSObject {
     private func runGatheringBranch(pageURL: URL) async -> BranchBResult {
         let branchStart = Date()
 
-        let resolvedStunAddresses = IceServerList.resolveStunAddresses(host: Self.stunHost)
+        let resolvedStunAddresses = await IceServerList.resolveStunAddresses(
+            host: Self.stunHost, timeout: Self.stunResolveTimeout
+        )
+        guard !hasStopped else {
+            recordDiag(VideoDiagnosticsStage.gatheringDuration(ms: Self.elapsedMs(since: branchStart)))
+            return .failure(message: "Video page failed to load")
+        }
         recordDiag(VideoDiagnosticsStage.stunResolved(count: resolvedStunAddresses.count))
         let iceServerURLs = IceServerList.urls(host: Self.stunHost, port: Self.stunPort, resolved: resolvedStunAddresses)
 

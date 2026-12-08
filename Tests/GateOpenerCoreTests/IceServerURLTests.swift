@@ -172,3 +172,58 @@ struct IceServerURLTests {
         #expect(tail.allSatisfy { !comelitURLs.contains($0) })
     }
 }
+
+// MARK: - Async time-bounded resolver (bead gateopener-nq7)
+
+struct IceServerAsyncResolveTests {
+    private final class Gate: @unchecked Sendable {
+        private let sem = DispatchSemaphore(value: 0)
+        func wait(timeout: TimeInterval) { _ = sem.wait(timeout: .now() + timeout) }
+        func open() { sem.signal() }
+    }
+
+    private let fake: [(family: Int32, address: String)] = [(family: AF_INET, address: "1.2.3.4")]
+
+    @Test func blockedResolverTimesOutWithEmptyResultPromptly() async {
+        let gate = Gate()
+        defer { gate.open() }
+        let start = Date()
+        let result = await IceServerList.resolveStunAddresses(host: "h", timeout: 0.2) { _ in
+            gate.wait(timeout: 30)
+            return [(family: AF_INET, address: "9.9.9.9")]
+        }
+        #expect(result.isEmpty)
+        #expect(Date().timeIntervalSince(start) < 3)
+    }
+
+    @Test func fastResolverResultReturnedUnchanged() async {
+        let expected = fake
+        let result = await IceServerList.resolveStunAddresses(host: "h", timeout: 5) { _ in expected }
+        #expect(result.count == 1)
+        #expect(result.first?.family == AF_INET)
+        #expect(result.first?.address == "1.2.3.4")
+    }
+
+    @Test @MainActor func blockedResolverDoesNotBlockMainActor() async {
+        let gate = Gate()
+        defer { gate.open() }
+        var mainActorProgressed = false
+        let ticker = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            mainActorProgressed = true
+        }
+        // Resolver blocks ~0.6s on the semaphore; the main-actor ticker must
+        // finish (50ms) long before resolve returns (timeout 0.6s).
+        _ = await IceServerList.resolveStunAddresses(host: "h", timeout: 0.6) { _ in
+            gate.wait(timeout: 30)
+            return []
+        }
+        #expect(mainActorProgressed)
+        await ticker.value
+    }
+
+    @Test func emptyResolutionStillYieldsHostnameEntry() {
+        let urls = IceServerList.urls(host: "stun.cloud.comelitgroup.com", port: 3478, resolved: [])
+        #expect(urls.first == "stun:stun.cloud.comelitgroup.com:3478")
+    }
+}
