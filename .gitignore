@@ -43,3 +43,6 @@ appcast.json
 
 # Operator evidence exports (Open history, diagnostics) are personal activity logs: never commit them.
 docs/evidence/
+
+# bd cooperative gate flock files (never deleted by bd)
+*.gate.lock*
