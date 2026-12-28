@@ -34,6 +34,26 @@ struct UpdateSchedulePolicyTests {
         #expect(!shouldCheck(secondsSinceLast: 0, enabled: false, interval: 0))
     }
 
+    @Test(arguments: [nil, 0, 99, 100, -1] as [TimeInterval?])
+    func firstEvaluationAfterLaunchIsDueWhateverTheLastCheck(secondsSinceLast: TimeInterval?) {
+        let lastCheck = secondsSinceLast.map { now.addingTimeInterval(-$0) }
+        #expect(UpdateSchedulePolicy.shouldCheck(
+            now: now, lastCheck: lastCheck, enabled: true, interval: interval,
+            isFirstEvaluationAfterLaunch: true
+        ))
+        #expect(!UpdateSchedulePolicy.shouldCheck(
+            now: now, lastCheck: lastCheck, enabled: false, interval: interval,
+            isFirstEvaluationAfterLaunch: true
+        ))
+    }
+
+    @Test func laterEvaluationKeepsTheInterval() {
+        #expect(!UpdateSchedulePolicy.shouldCheck(
+            now: now, lastCheck: now, enabled: true, interval: interval,
+            isFirstEvaluationAfterLaunch: false
+        ))
+    }
+
     @Test func neverCheckedIsDue() {
         #expect(shouldCheck(secondsSinceLast: nil))
     }

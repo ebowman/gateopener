@@ -266,7 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             observable.updateScheduler = scheduler
             if appSettings.automaticUpdateChecksEnabled {
-                scheduler.start()
+                scheduler.start(atLaunch: true)
             }
         }
     }

@@ -269,6 +269,46 @@ struct UpdateCheckTests {
         }
     }
 
+    @Test func adoptedSilentCheckNeverLowersTheNotifiedVersion() async throws {
+        let settings = makeSettings()
+        settings.lastNotifiedUpdateVersion = "10.0.0"
+        let gate = DispatchSemaphore(value: 0)
+        let runner = try makeRunner(status: 200, version: "9.9.9", settings: settings, gate: gate)
+        let silent = Task { await runner.checkSilently(currentVersion: "1.0.0") }
+        while !runner.isBusy && !Task.isCancelled { await Task.yield() }
+        #expect(runner.startManualCheck(currentVersion: "1.0.0") { _ in })
+        gate.signal()
+
+        #expect(await silent.value == .updateAvailable(manifest("9.9.9")))
+        #expect(settings.lastNotifiedUpdateVersion == "10.0.0")
+    }
+
+    /// The launch check after a relaunch finds the same version again.
+    @Test func versionNotifiedBeforeRelaunchIsNotNotifiedAgain() async throws {
+        let settings = makeSettings()
+        settings.lastNotifiedUpdateVersion = "9.9.9"
+        settings.lastUpdateCheckDate = checkTime
+        let runner = try makeRunner(status: 200, version: "9.9.9", settings: settings)
+
+        _ = await runner.checkSilently(currentVersion: "1.0.0")
+
+        #expect(runner.store.manifest == manifest("9.9.9"))
+        await UpdateAnnouncement.notifyIfNeeded(manifest("9.9.9"), settings: settings) { _ in
+            Issue.record("notification posted")
+            return true
+        }
+    }
+
+    @Test func lastCheckedText() {
+        let locale = Locale(identifier: "en_GB")
+        let utc = TimeZone(identifier: "UTC")!
+        func text(_ date: Date?) -> String {
+            UpdateAnnouncement.lastCheckedText(date, locale: locale, timeZone: utc)
+        }
+        #expect(text(nil) == "Last checked: never")
+        #expect(text(Date(timeIntervalSince1970: 1_700_000_000)) == "Last checked: 14/11/2023, 22:13")
+    }
+
     @Test func unadoptedSilentCheckIsLeftToBeNotified() async throws {
         let settings = makeSettings()
         let runner = try makeRunner(status: 200, version: "9.9.9", settings: settings)

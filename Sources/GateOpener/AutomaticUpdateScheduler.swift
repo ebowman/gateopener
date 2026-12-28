@@ -30,13 +30,16 @@ final class AutomaticUpdateScheduler {
     }
 
     /// Does nothing if already started.
-    func start() {
+    ///
+    /// - Parameter atLaunch: true only for the app launch call; its first
+    ///   evaluation then checks however recent the last check was.
+    func start(atLaunch: Bool = false) {
         guard initialTimer == nil else { return }
         initialDelayElapsed = false
 
         initialTimer = makeTimer(interval: UpdateSchedulePolicy.initialDelay, repeats: false) { scheduler in
             scheduler.initialDelayElapsed = true
-            scheduler.evaluate()
+            scheduler.evaluate(isFirstEvaluationAfterLaunch: atLaunch)
         }
         tickTimer = makeTimer(interval: UpdateSchedulePolicy.recheckTick, repeats: true) { scheduler in
             scheduler.evaluate()
@@ -81,13 +84,14 @@ final class AutomaticUpdateScheduler {
         return timer
     }
 
-    private func evaluate() {
+    private func evaluate(isFirstEvaluationAfterLaunch: Bool = false) {
         guard initialDelayElapsed, !isChecking,
               UpdateSchedulePolicy.shouldCheck(
                   now: Date(),
                   lastCheck: settings.lastUpdateCheckDate,
                   enabled: settings.automaticUpdateChecksEnabled,
-                  interval: UpdateSchedulePolicy.defaultInterval
+                  interval: UpdateSchedulePolicy.defaultInterval,
+                  isFirstEvaluationAfterLaunch: isFirstEvaluationAfterLaunch
               )
         else { return }
 

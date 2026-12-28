@@ -34,6 +34,8 @@ struct SettingsView: View {
 
             LaunchAtLoginSectionView()
 
+            AutomaticUpdateChecksSectionView(observable: observable)
+
             Divider()
 
             GlobalHotkeySectionView(observable: observable)
@@ -126,6 +128,54 @@ private struct LaunchAtLoginSectionView: View {
         // this is what makes the toggle never lie about its state.
         refreshFromSystem()
         isUpdating = false
+    }
+}
+
+// MARK: - Automatic update checks
+
+/// "Automatically check for updates" toggle and "Last checked" line, backed by
+/// `AppSettings` in the same way as `ShowOpenOverlaySectionView` below (same
+/// mock-mode caveat). `observable.updateScheduler` is nil in mock mode and in
+/// an unbundled binary, so the toggle starts no scheduler there.
+private struct AutomaticUpdateChecksSectionView: View {
+    let observable: GateControllerObservable
+
+    @State private var lastCheck: Date?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle("Automatically check for updates", isOn: automaticChecksBinding)
+
+            Text(UpdateAnnouncement.lastCheckedText(lastCheck))
+                .foregroundStyle(.secondary)
+                .font(.callout)
+        }
+        .task {
+            refresh()
+        }
+        // The Settings window is reused, and `.task` does not run again when
+        // it is reopened.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            refresh()
+        }
+    }
+
+    private var automaticChecksBinding: Binding<Bool> {
+        Binding(
+            get: { AppSettings().automaticUpdateChecksEnabled },
+            set: { enabled in
+                AppSettings().automaticUpdateChecksEnabled = enabled
+                if enabled {
+                    observable.updateScheduler?.start()
+                } else {
+                    observable.updateScheduler?.stop()
+                }
+            }
+        )
+    }
+
+    private func refresh() {
+        lastCheck = AppSettings().lastUpdateCheckDate
     }
 }
 

@@ -10,6 +10,19 @@ public enum UpdateAnnouncement {
         return "Update Available: \(available.latestVersion)…"
     }
 
+    /// The Settings window's line under the automatic-check toggle.
+    public static func lastCheckedText(
+        _ date: Date?,
+        locale: Locale = .current,
+        timeZone: TimeZone = .current
+    ) -> String {
+        guard let date else { return "Last checked: never" }
+        var style = Date.FormatStyle(date: .numeric, time: .shortened)
+        style.locale = locale
+        style.timeZone = timeZone
+        return "Last checked: \(date.formatted(style))"
+    }
+
     public static func notificationTitle(version: String) -> String {
         "GateOpener \(version) is available"
     }

@@ -23,6 +23,10 @@ public enum UpdateSchedulePolicy {
 
     /// Whether an automatic update check is due.
     ///
+    /// `isFirstEvaluationAfterLaunch` is always due when `enabled`: the known
+    /// available update is held only in memory, so a relaunch has to check
+    /// again to show it.
+    ///
     /// A `lastCheck` in the future means the clock was moved back; that
     /// counts as due, so checks are not suppressed until the clock catches
     /// up. An `interval` of zero or less is always due when `enabled`.
@@ -30,9 +34,11 @@ public enum UpdateSchedulePolicy {
         now: Date,
         lastCheck: Date?,
         enabled: Bool,
-        interval: TimeInterval
+        interval: TimeInterval,
+        isFirstEvaluationAfterLaunch: Bool = false
     ) -> Bool {
         guard enabled else { return false }
+        if isFirstEvaluationAfterLaunch { return true }
         guard interval > 0, let lastCheck else { return true }
         return lastCheck > now || now.timeIntervalSince(lastCheck) >= interval
     }
