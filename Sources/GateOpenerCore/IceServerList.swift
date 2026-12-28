@@ -85,6 +85,49 @@ public enum IceServerList {
         }
     }
 
+    /// Where the addresses in a `StunResolution` came from.
+    public enum StunAddressSource: Sendable, Equatable {
+        case fresh
+        case cached
+        case none
+    }
+
+    /// Outcome of `resolveStunAddresses(host:timeout:cache:resolver:)`.
+    public struct StunResolution: Sendable {
+        public let addresses: [(family: Int32, address: String)]
+        public let source: StunAddressSource
+
+        /// One-line description for logs and session diagnostics.
+        public var summary: String {
+            switch source {
+            case .fresh: return "stun addresses: fresh \(addresses.count)"
+            case .cached: return "stun addresses: cached \(addresses.count) (lookup timed out or failed)"
+            case .none: return "stun addresses: none"
+            }
+        }
+    }
+
+    /// The time-bounded resolve backed by a remembered copy (bead
+    /// gateopener-4lb.3). A non-empty fresh result is saved and returned; on
+    /// timeout or failure the cached addresses are returned instead. The save
+    /// happens on the resolver thread, so a result arriving after the timeout
+    /// still updates the cache for the next attempt.
+    public nonisolated static func resolveStunAddresses(
+        host: String,
+        timeout: TimeInterval,
+        cache: StunAddressCache,
+        resolver: @escaping @Sendable (String) -> [(family: Int32, address: String)] = { resolveStunAddresses(host: $0) }
+    ) async -> StunResolution {
+        let fresh = await resolveStunAddresses(host: host, timeout: timeout) { host in
+            let addresses = resolver(host)
+            cache.save(addresses, host: host)
+            return addresses
+        }
+        if !fresh.isEmpty { return StunResolution(addresses: fresh, source: .fresh) }
+        let cached = cache.load(host: host)
+        return StunResolution(addresses: cached, source: cached.isEmpty ? .none : .cached)
+    }
+
     /// One-shot guard around a continuation: the first `resume(with:)` wins,
     /// later calls are no-ops.
     private final class ResumeOnce: @unchecked Sendable {

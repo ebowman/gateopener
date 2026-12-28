@@ -427,13 +427,16 @@ public final class DoorVideoSession: NSObject {
     private func runGatheringBranch(pageURL: URL) async -> BranchBResult {
         let branchStart = Date()
 
-        let resolvedStunAddresses = await IceServerList.resolveStunAddresses(
-            host: Self.stunHost, timeout: Self.stunResolveTimeout
+        let stunResolution = await IceServerList.resolveStunAddresses(
+            host: Self.stunHost, timeout: Self.stunResolveTimeout,
+            cache: StunAddressCache(defaults: .standard)
         )
         guard !hasStopped else {
             recordDiag(VideoDiagnosticsStage.gatheringDuration(ms: Self.elapsedMs(since: branchStart)))
             return .failure(message: "Video page failed to load")
         }
+        Self.logger.notice("\(stunResolution.summary, privacy: .public)")
+        let resolvedStunAddresses = stunResolution.addresses
         recordDiag(VideoDiagnosticsStage.stunResolved(count: resolvedStunAddresses.count))
         let iceServerURLs = IceServerList.urls(host: Self.stunHost, port: Self.stunPort, resolved: resolvedStunAddresses)
 
