@@ -42,6 +42,8 @@ struct SettingsView: View {
     @State private var lockScreenErrorMessage: String?
     @State private var isConfirmingClearVideoLogs = false
     @State private var notificationsDenied = false
+    @State private var shareRequest: ShareRequest?
+    @State private var isShareFailed = false
 
     /// The full text of the last persisted `VideoDiagnostics` log (bead
     /// gateopener-672.27), or `nil` if none has ever been persisted. Loaded
@@ -117,9 +119,14 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                 }
             }
-            .onAppear { reloadVideoDiagnostics() }
+            .onAppear {
+                reloadVideoDiagnostics()
+                ShareRequest.removeStaleFiles(prefix: ShareLogFile.videoLogPrefix)
+            }
             .task { await reloadNotificationAuthorization() }
             .onChange(of: refreshToken) { _, _ in reloadVideoDiagnostics() }
+            // Outside `.id(refreshToken)`, so a Form rebuild cannot drop it.
+            .logShareSheet(request: $shareRequest, failed: $isShareFailed)
         }
     }
 
@@ -387,7 +394,11 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
 
             if let videoDiagnosticsShareText {
-                ShareLink("Share log", item: videoDiagnosticsShareText)
+                Button("Share log") {
+                    shareRequest = ShareRequest.make(
+                        text: videoDiagnosticsShareText, prefix: ShareLogFile.videoLogPrefix)
+                    isShareFailed = shareRequest == nil
+                }
                 Button("Copy") {
                     UIPasteboard.general.string = videoDiagnosticsShareText
                 }
