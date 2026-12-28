@@ -53,6 +53,11 @@ final class GateControllerObservable {
     /// without a separate access path.
     var globalHotkey: GlobalHotkey?
 
+    /// The automatic update scheduler, set once by `AppDelegate`. `nil` when
+    /// this process may not check automatically (unbundled, mock or
+    /// verification modes), so callers cannot start it there.
+    var updateScheduler: AutomaticUpdateScheduler?
+
     init(controller: GateController) {
         self.controller = controller
         self.state = controller.state

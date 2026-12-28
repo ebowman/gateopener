@@ -250,6 +250,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.environment["GATEOPENER_MOCK_SELFTEST"] == "1" {
             runSelfTestAndExit()
         }
+
+        // Last, so nothing on the launch path waits on it. The scheduler is
+        // created even with the setting off, so Settings can start it.
+        if UpdateSchedulePolicy.allowsAutomaticChecks(
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            environment: ProcessInfo.processInfo.environment
+        ) {
+            let scheduler = AutomaticUpdateScheduler(settings: appSettings)
+            observable.updateScheduler = scheduler
+            if appSettings.automaticUpdateChecksEnabled {
+                scheduler.start()
+            }
+        }
     }
 
     #if DEBUG

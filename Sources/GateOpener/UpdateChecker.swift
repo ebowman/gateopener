@@ -24,9 +24,11 @@ import os
 ///   response to a deliberate user click, never from a timer.
 ///
 /// Only one check or prompt runs at a time. While one is in progress,
-/// `checkSilently()` returns `.failed` at once without fetching, and the
+/// `checkSilently()` returns `.skippedBusy` at once without fetching, and the
 /// interactive entry points start nothing and only activate the app, which
-/// brings any alert already on screen forward.
+/// brings any alert already on screen forward. The exception is
+/// `checkForUpdates()` during a silent check: it waits for that check and
+/// presents its result.
 @MainActor
 enum UpdateChecker {
     private static let logger = Logger(subsystem: "com.gateopener", category: "update-checker")
@@ -45,8 +47,12 @@ enum UpdateChecker {
 
     /// Entry point for the "Check for Updates…" menu item.
     static func checkForUpdates() {
-        runInteractively {
-            await run()
+        let currentVersion = bundleVersion()
+        let started = runner.startManualCheck(currentVersion: currentVersion) { outcome in
+            await present(outcome, currentVersion: currentVersion)
+        }
+        if !started {
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
@@ -68,9 +74,7 @@ enum UpdateChecker {
         }
     }
 
-    private static func run() async {
-        let currentVersion = bundleVersion()
-        let outcome = await runner.fetchAndRecord(currentVersion: currentVersion)
+    private static func present(_ outcome: UpdateCheckOutcome, currentVersion: String) async {
         logFailure(outcome)
 
         switch outcome {
@@ -80,6 +84,8 @@ enum UpdateChecker {
             presentUpToDate()
         case .updateAvailable(let manifest):
             await offerInstall(manifest: manifest, currentVersion: currentVersion)
+        case .skippedBusy:
+            break  // Not produced by a manual check.
         }
     }
 

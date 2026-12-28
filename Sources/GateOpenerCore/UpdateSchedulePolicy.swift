@@ -11,6 +11,16 @@ public enum UpdateSchedulePolicy {
     /// How often a running app re-evaluates `shouldCheck`.
     public static let recheckTick: TimeInterval = 60 * 60
 
+    /// Whether this process may schedule automatic checks at all: only a
+    /// bundled app, and not in a mock, self-test or verification mode.
+    public static func allowsAutomaticChecks(
+        bundleIdentifier: String?,
+        environment: [String: String]
+    ) -> Bool {
+        let excludedModes = ["GATEOPENER_MOCK", "GATEOPENER_MOCK_SELFTEST", "GATEOPENER_VERIFY_DOOR_VIDEO"]
+        return bundleIdentifier != nil && !excludedModes.contains { environment[$0] == "1" }
+    }
+
     /// Whether an automatic update check is due.
     ///
     /// A `lastCheck` in the future means the clock was moved back; that

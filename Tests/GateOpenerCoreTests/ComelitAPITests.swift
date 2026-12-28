@@ -49,8 +49,11 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         let headers: [String: String]
         let body: Data
         let responseURL: URL?
+        /// When set, the response is held until the semaphore is signalled.
+        let gate: DispatchSemaphore?
 
-        init(status: Int, headers: [String: String] = [:], body: Data, responseURL: URL? = nil) {
+        init(status: Int, headers: [String: String] = [:], body: Data, responseURL: URL? = nil, gate: DispatchSemaphore? = nil) {
+            self.gate = gate
             self.status = status
             self.headers = headers
             self.body = body
@@ -85,6 +88,8 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
             return
         }
+
+        stub.gate?.wait()
 
         let state = sentState(in: request)
         var responseURL = stub.responseURL ?? request.url!

@@ -81,4 +81,13 @@ struct UpdateSchedulePolicyTests {
         #expect(shouldNotify("1.3.0", last: "garbage"))
         #expect(!shouldNotify("garbage", last: "garbage"))
     }
+
+    @Test func automaticChecksOnlyForBundledNormalRuns() {
+        #expect(UpdateSchedulePolicy.allowsAutomaticChecks(bundleIdentifier: "x", environment: [:]))
+        #expect(UpdateSchedulePolicy.allowsAutomaticChecks(bundleIdentifier: "x", environment: ["GATEOPENER_MOCK": "0"]))
+        #expect(!UpdateSchedulePolicy.allowsAutomaticChecks(bundleIdentifier: nil, environment: [:]))
+        for mode in ["GATEOPENER_MOCK", "GATEOPENER_MOCK_SELFTEST", "GATEOPENER_VERIFY_DOOR_VIDEO"] {
+            #expect(!UpdateSchedulePolicy.allowsAutomaticChecks(bundleIdentifier: "x", environment: [mode: "1"]))
+        }
+    }
 }

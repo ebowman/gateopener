@@ -1,11 +1,14 @@
 import Foundation
 
 /// The result of one update check, as seen by the app. A check never throws:
-/// every failure is `.failed` with a user-presentable message.
+/// every failure is `.failed` with a user-presentable message. `.skippedBusy`
+/// is not a failure: no check ran because another one, or a prompt, was
+/// already in progress.
 public enum UpdateCheckOutcome: Equatable, Sendable {
     case upToDate
     case updateAvailable(UpdateManifest)
     case failed(String)
+    case skippedBusy
 
     /// The user-presentable message for a fetch or download error.
     public static func describe(_ error: Error) -> String {
@@ -43,15 +46,15 @@ public final class AvailableUpdateStore {
 
     public init() {}
 
-    /// `.updateAvailable` sets, `.upToDate` clears, `.failed` leaves the
-    /// store as it was.
+    /// `.updateAvailable` sets, `.upToDate` clears, `.failed` and
+    /// `.skippedBusy` leave the store as it was.
     public func record(_ outcome: UpdateCheckOutcome) {
         switch outcome {
         case .updateAvailable(let available):
             manifest = available
         case .upToDate:
             manifest = nil
-        case .failed:
+        case .failed, .skippedBusy:
             break
         }
     }
@@ -61,12 +64,16 @@ public final class AvailableUpdateStore {
 /// install prompt at a time. Shows no UI.
 @MainActor
 public final class UpdateCheckRunner {
-    public static let busyMessage = "An update check is already in progress."
-
     public let store: AvailableUpdateStore
     private let settings: AppSettings
     private let session: URLSession
     private let now: () -> Date
+
+    /// The silent check in flight, if any.
+    private var silentCheck: Task<UpdateCheckOutcome, Never>?
+    /// True once a manual check is waiting on `silentCheck`. The slot then
+    /// passes to the manual check instead of being released.
+    private var manualCheckAdoptedSilent = false
 
     /// True between a successful `begin()` and the matching `end()`.
     public private(set) var isBusy = false
@@ -94,12 +101,51 @@ public final class UpdateCheckRunner {
         isBusy = false
     }
 
-    /// Returns `.failed(busyMessage)` immediately, without fetching, if
-    /// another check or prompt is in progress.
+    /// Returns `.skippedBusy` immediately, without fetching, if another
+    /// check or prompt is in progress.
     public func checkSilently(currentVersion: String) async -> UpdateCheckOutcome {
-        guard begin() else { return .failed(Self.busyMessage) }
-        defer { end() }
-        return await fetchAndRecord(currentVersion: currentVersion)
+        guard begin() else { return .skippedBusy }
+        let task = Task {
+            let outcome = await fetchAndRecord(currentVersion: currentVersion)
+            silentCheck = nil
+            if !manualCheckAdoptedSilent { end() }
+            return outcome
+        }
+        silentCheck = task
+        return await task.value
+    }
+
+    /// Starts a user-requested check and hands its outcome to `present`,
+    /// holding the slot until `present` returns.
+    ///
+    /// If a silent check is in flight, waits for it and presents its outcome
+    /// without fetching again. Returns `false`, starting nothing, if a prompt
+    /// or another manual check is already in progress.
+    public func startManualCheck(
+        currentVersion: String,
+        present: @escaping @MainActor (UpdateCheckOutcome) async -> Void
+    ) -> Bool {
+        let adopted: Task<UpdateCheckOutcome, Never>?
+        if let silentCheck {
+            guard !manualCheckAdoptedSilent else { return false }
+            manualCheckAdoptedSilent = true
+            adopted = silentCheck
+        } else {
+            guard begin() else { return false }
+            adopted = nil
+        }
+        Task {
+            defer {
+                manualCheckAdoptedSilent = false
+                end()
+            }
+            if let adopted {
+                await present(await adopted.value)
+            } else {
+                await present(await fetchAndRecord(currentVersion: currentVersion))
+            }
+        }
+        return true
     }
 
     /// Fetches, updates the store, and sets `lastUpdateCheckDate` only if the
