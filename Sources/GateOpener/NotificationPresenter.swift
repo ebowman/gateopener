@@ -1,12 +1,13 @@
-import Foundation
+import AppKit
 import UserNotifications
 import os
 import GateOpenerCore
 
 /// Posts a user notification when the gate genuinely fails to open, so the
-/// operator finds out even if they are not looking at the menu bar.
+/// operator finds out even if they are not looking at the menu bar, and (via
+/// `postUpdateAvailable(_:)`) one when an automatic check finds an update.
 ///
-/// Deliberately narrow: this type only reacts to `.failed`. It never posts
+/// Deliberately narrow: of the gate states it only reacts to `.failed`. It never posts
 /// on `.succeeded` (success is conveyed by the icon alone — see the bead
 /// brief) and never posts on `.opening`/`.idle`/`.needsSetup`.
 ///
@@ -35,14 +36,21 @@ import GateOpenerCore
 final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     /// Identifier for the "Retry" notification action, and the category
     /// that action is registered under.
-    static let retryActionIdentifier = "com.gateopener.retry"
-    static let failureCategoryIdentifier = "com.gateopener.gateFailure"
+    static let retryActionIdentifier = NotificationClickPolicy.retryActionIdentifier
+    static let failureCategoryIdentifier = NotificationClickPolicy.failureCategoryIdentifier
+    /// Category of the "update available" notification; also its request
+    /// identifier, so a newer version replaces an older notification.
+    nonisolated static let updateCategoryIdentifier = NotificationClickPolicy.updateCategoryIdentifier
 
     /// Privacy-preserving logger for anything this type sends to the
     /// system log. No secret is ever passed to any log call here (there is
     /// nothing secret in this type's data at all: state, a short
     /// human-readable failure message, and boolean authorization results).
-    private static let logger = Logger(subsystem: "com.gateopener", category: "notifications")
+    private nonisolated static let logger = Logger(subsystem: "com.gateopener", category: "notifications")
+
+    /// False at launch; set once this process handles a gate failure of its
+    /// own. Until then "Retry" is ignored (see `NotificationClickPolicy`).
+    private let retryArmed = OSAllocatedUnfairLock(initialState: false)
 
     /// Supplies the notification center to use once it is actually needed.
     /// Defaults to `UNUserNotificationCenter.current()`; injectable for
@@ -52,6 +60,7 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     /// `Bundle.main.bundleIdentifier != nil` — see `resolveCenterIfPossible()`.
     private let centerProvider: () -> UNUserNotificationCenter
     private let retryHandler: () -> Void
+    private let updateClickHandler: () -> Void
 
     /// Lazily-resolved notification center. `nil` until the first time it
     /// is needed (category registration or a `.failed` state), and stays
@@ -76,12 +85,16 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     ///     `UNUserNotificationCenter.current()`.
     ///   - retryHandler: invoked on the main actor when the user activates
     ///     the notification's "Retry" action.
+    ///   - updateClickHandler: invoked on the main actor when the user clicks
+    ///     the "update available" notification.
     init(
         center: @escaping () -> UNUserNotificationCenter = { .current() },
-        retryHandler: @escaping () -> Void
+        retryHandler: @escaping () -> Void,
+        updateClickHandler: @escaping () -> Void
     ) {
         self.centerProvider = center
         self.retryHandler = retryHandler
+        self.updateClickHandler = updateClickHandler
         super.init()
         // Deliberately NOT calling registerCategory() here: that would
         // touch UNUserNotificationCenter at init time again, reintroducing
@@ -137,6 +150,43 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    /// Becomes the center's delegate now, so that clicking a notification
+    /// left over from an earlier run is delivered. Requests no permission.
+    func startHandlingClicks() {
+        _ = resolveCenterIfPossible()
+    }
+
+    /// Posts the "update available" notification, only if permission has
+    /// already been granted: it never prompts, and never activates the app.
+    /// Returns whether the notification was handed to the system.
+    func postUpdateAvailable(_ manifest: UpdateManifest) async -> Bool {
+        guard let center = resolveCenterIfPossible() else { return false }
+        switch await center.notificationSettings().authorizationStatus {
+        case .authorized, .provisional, .ephemeral:
+            break
+        default:
+            Self.logger.notice("notification permission not granted; skipping update notification")
+            return false
+        }
+
+        let content = UNMutableNotificationContent()
+        content.title = UpdateAnnouncement.notificationTitle(version: manifest.latestVersion)
+        content.body = UpdateAnnouncement.notificationBody
+        content.categoryIdentifier = Self.updateCategoryIdentifier
+
+        do {
+            try await center.add(UNNotificationRequest(
+                identifier: Self.updateCategoryIdentifier,
+                content: content,
+                trigger: nil
+            ))
+            return true
+        } catch {
+            Self.logger.error("failed to add update notification request")
+            return false
+        }
+    }
+
     // MARK: - Private
 
     private func registerCategory(on center: UNUserNotificationCenter) {
@@ -161,6 +211,8 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
             Self.logger.notice("no notification center available; degrading to icon-only feedback")
             return
         }
+        // Gate safety: only from here on may "Retry" open the gate.
+        retryArmed.withLock { $0 = true }
 
         let authorized = await ensureAuthorized(using: center)
         guard authorized else {
@@ -224,30 +276,46 @@ final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
 
     // MARK: - UNUserNotificationCenterDelegate
 
-    /// Routes the "Retry" notification action to `handleRetryAction()`.
-    /// Any other action identifier (including the default "open the app"
-    /// tap) is a no-op here — this delegate exists solely to make Retry
-    /// reachable, not to change any other notification behavior.
+    /// Routes a notification response as decided by
+    /// `NotificationClickPolicy`.
     ///
+    /// The decision is made here, when the response arrives, not in the Task:
+    /// by the time that runs, an update alert may have closed.
     /// `UNUserNotificationCenterDelegate` methods are not actor-isolated by
-    /// the framework, so this explicitly hops back onto the main actor
-    /// (where `NotificationPresenter` itself lives) before touching
-    /// `handleRetryAction()`/`retryHandler`.
+    /// the framework, so only lock-protected state is read before hopping to
+    /// the main actor.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let actionIdentifier = response.actionIdentifier
+        let action = NotificationClickPolicy.action(
+            actionIdentifier: actionIdentifier,
+            isDefaultAction: actionIdentifier == UNNotificationDefaultActionIdentifier,
+            categoryIdentifier: response.notification.request.content.categoryIdentifier,
+            retryArmed: retryArmed.withLock { $0 },
+            updateUIUp: UpdateChecker.interactiveUI.isUp
+        )
+        if action == .ignore, actionIdentifier == NotificationClickPolicy.retryActionIdentifier {
+            Self.logger.notice("ignoring Retry from a notification posted before this run")
+        }
         Task { @MainActor in
-            if actionIdentifier == Self.retryActionIdentifier {
+            switch action {
+            case .retry:
                 self.handleRetryAction()
+            case .showUpdate:
+                self.updateClickHandler()
+            case .bringAppForward:
+                NSApp.activate(ignoringOtherApps: true)
+            case .ignore:
+                break
             }
         }
         completionHandler()
     }
 
-    /// Ensures a failure notification is still shown even while the app is
+    /// Ensures a notification is still shown even while the app is
     /// frontmost (e.g. the Settings window has focus) — without this, the
     /// system default is to suppress the alert/sound when the posting app
     /// is active, which would defeat the point of notifying the operator.

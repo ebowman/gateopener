@@ -71,9 +71,10 @@ public final class UpdateCheckRunner {
 
     /// The silent check in flight, if any.
     private var silentCheck: Task<UpdateCheckOutcome, Never>?
-    /// True once a manual check is waiting on `silentCheck`. The slot then
-    /// passes to the manual check instead of being released.
-    private var manualCheckAdoptedSilent = false
+    /// True once a user request (manual check or install prompt) is waiting
+    /// on `silentCheck`. The slot then passes to that request instead of
+    /// being released.
+    private var userRequestAdoptedSilent = false
 
     /// True between a successful `begin()` and the matching `end()`.
     public private(set) var isBusy = false
@@ -108,7 +109,11 @@ public final class UpdateCheckRunner {
         let task = Task {
             let outcome = await fetchAndRecord(currentVersion: currentVersion)
             silentCheck = nil
-            if !manualCheckAdoptedSilent { end() }
+            if userRequestAdoptedSilent {
+                recordAsAnnounced(outcome)
+            } else {
+                end()
+            }
             return outcome
         }
         silentCheck = task
@@ -120,15 +125,71 @@ public final class UpdateCheckRunner {
     ///
     /// If a silent check is in flight, waits for it and presents its outcome
     /// without fetching again. Returns `false`, starting nothing, if a prompt
-    /// or another manual check is already in progress.
+    /// or another user request is already in progress.
     public func startManualCheck(
         currentVersion: String,
         present: @escaping @MainActor (UpdateCheckOutcome) async -> Void
     ) -> Bool {
+        startUserRequest(
+            whenIdle: { await self.fetchAndRecord(currentVersion: currentVersion) },
+            afterSilent: { $0 },
+            present: present
+        )
+    }
+
+    /// Starts a user-requested install prompt for the already known
+    /// `manifest`, holding the slot until `present` returns.
+    ///
+    /// When idle, presents `manifest` without fetching. If a silent check is
+    /// in flight, waits for it and presents `promptOutcome(...)`. Returns
+    /// `false`, starting nothing, if a prompt or another user request is
+    /// already in progress.
+    public func startInstallPrompt(
+        manifest: UpdateManifest,
+        present: @escaping @MainActor (UpdateCheckOutcome) async -> Void
+    ) -> Bool {
+        startUserRequest(
+            whenIdle: { .updateAvailable(manifest) },
+            afterSilent: { silent in
+                Self.promptOutcome(requested: manifest, silent: silent, known: self.store.manifest)
+            },
+            present: present
+        )
+    }
+
+    /// What an install prompt shows after waiting for a silent check that
+    /// ended in `silent`, leaving the store holding `known`: "up to date" if
+    /// the check found no update, otherwise the newest known manifest.
+    nonisolated static func promptOutcome(
+        requested: UpdateManifest,
+        silent: UpdateCheckOutcome,
+        known: UpdateManifest?
+    ) -> UpdateCheckOutcome {
+        if silent == .upToDate { return .upToDate }
+        return .updateAvailable(known ?? requested)
+    }
+
+    /// A user request is about to show this update, so it needs no
+    /// notification now or later.
+    private func recordAsAnnounced(_ outcome: UpdateCheckOutcome) {
+        guard case .updateAvailable(let manifest) = outcome,
+              UpdateSchedulePolicy.shouldNotify(
+                  availableVersion: manifest.latestVersion,
+                  lastNotifiedVersion: settings.lastNotifiedUpdateVersion
+              )
+        else { return }
+        settings.lastNotifiedUpdateVersion = manifest.latestVersion
+    }
+
+    private func startUserRequest(
+        whenIdle: @escaping @MainActor () async -> UpdateCheckOutcome,
+        afterSilent: @escaping @MainActor (UpdateCheckOutcome) -> UpdateCheckOutcome,
+        present: @escaping @MainActor (UpdateCheckOutcome) async -> Void
+    ) -> Bool {
         let adopted: Task<UpdateCheckOutcome, Never>?
         if let silentCheck {
-            guard !manualCheckAdoptedSilent else { return false }
-            manualCheckAdoptedSilent = true
+            guard !userRequestAdoptedSilent else { return false }
+            userRequestAdoptedSilent = true
             adopted = silentCheck
         } else {
             guard begin() else { return false }
@@ -136,13 +197,13 @@ public final class UpdateCheckRunner {
         }
         Task {
             defer {
-                manualCheckAdoptedSilent = false
+                userRequestAdoptedSilent = false
                 end()
             }
             if let adopted {
-                await present(await adopted.value)
+                await present(afterSilent(await adopted.value))
             } else {
-                await present(await fetchAndRecord(currentVersion: currentVersion))
+                await present(await whenIdle())
             }
         }
         return true

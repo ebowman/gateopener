@@ -3,7 +3,7 @@ import Foundation
 import GateOpenerCore
 import os
 
-/// Drives the "Check for Updates…" menu item: fetch the manifest, compare
+/// Drives the status menu's update item: fetch the manifest, compare
 /// versions, verify a candidate DMG, and (only on explicit user
 /// confirmation) hand off to `UpdateInstallerRunner` for the irreversible
 /// swap.
@@ -26,15 +26,18 @@ import os
 /// Only one check or prompt runs at a time. While one is in progress,
 /// `checkSilently()` returns `.skippedBusy` at once without fetching, and the
 /// interactive entry points start nothing and only activate the app, which
-/// brings any alert already on screen forward. The exception is
-/// `checkForUpdates()` during a silent check: it waits for that check and
-/// presents its result.
+/// brings any alert already on screen forward. The exception is a silent
+/// check: `checkForUpdates()` and `promptToInstall(manifest:)` wait for it and
+/// then present.
 @MainActor
 enum UpdateChecker {
     private static let logger = Logger(subsystem: "com.gateopener", category: "update-checker")
 
     /// The latest known available update, written by every check.
     static let availableUpdateStore = AvailableUpdateStore()
+
+    /// Up while a user-requested alert or download is showing.
+    nonisolated static let interactiveUI = InteractiveUIFlag()
 
     private static let runner = UpdateCheckRunner(settings: AppSettings(), store: availableUpdateStore)
 
@@ -56,25 +59,31 @@ enum UpdateChecker {
         }
     }
 
-    /// Offers to install an already-known update, without refetching.
+    /// Offers to install an already-known update, without refetching. If a
+    /// silent check is in flight, waits for it first.
     static func promptToInstall(manifest: UpdateManifest) {
-        runInteractively {
-            await offerInstall(manifest: manifest, currentVersion: bundleVersion())
+        let currentVersion = bundleVersion()
+        let started = runner.startInstallPrompt(manifest: manifest) { outcome in
+            await present(outcome, currentVersion: currentVersion)
+        }
+        if !started {
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
-    private static func runInteractively(_ operation: @escaping @MainActor () async -> Void) {
-        guard runner.begin() else {
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-        Task {
-            defer { runner.end() }
-            await operation()
+    /// The user asked for the update (menu item or notification click):
+    /// prompts for the known one, or checks if none is known.
+    static func showAvailableUpdate() {
+        if let manifest = availableUpdateStore.manifest {
+            promptToInstall(manifest: manifest)
+        } else {
+            checkForUpdates()
         }
     }
 
     private static func present(_ outcome: UpdateCheckOutcome, currentVersion: String) async {
+        interactiveUI.begin()
+        defer { interactiveUI.end() }
         logFailure(outcome)
 
         switch outcome {

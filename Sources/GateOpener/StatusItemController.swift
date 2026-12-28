@@ -192,7 +192,9 @@ final class StatusItemController: NSObject {
         aboutItem.target = self
         menu.addItem(aboutItem)
 
-        let checkForUpdatesItem = NSMenuItem(title: "Check for Updates…", action: #selector(menuCheckForUpdates), keyEquivalent: "")
+        // The menu is rebuilt on every open, so this reflects the store.
+        let updateTitle = UpdateAnnouncement.menuItemTitle(available: UpdateChecker.availableUpdateStore.manifest)
+        let checkForUpdatesItem = NSMenuItem(title: updateTitle, action: #selector(menuCheckForUpdates), keyEquivalent: "")
         checkForUpdatesItem.target = self
         menu.addItem(checkForUpdatesItem)
 
@@ -248,7 +250,7 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func menuCheckForUpdates() {
-        UpdateChecker.checkForUpdates()
+        UpdateChecker.showAvailableUpdate()
     }
 
     @objc private func menuQuit() {

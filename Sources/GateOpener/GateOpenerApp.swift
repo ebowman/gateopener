@@ -155,9 +155,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // `GateControllerObservable` is created first, so its subscription
         // is already installed — wrap it rather than clobber it.
         let observableStateChange = controller.onStateChange
-        let notificationPresenter = NotificationPresenter { [weak controller] in
-            Task { await controller?.openGate() }
-        }
+        let notificationPresenter = NotificationPresenter(
+            retryHandler: { [weak controller] in
+                Task { await controller?.openGate() }
+            },
+            updateClickHandler: { UpdateChecker.showAvailableUpdate() }
+        )
         self.notificationPresenter = notificationPresenter
 
         // Confirmation-overlay HUD (bead gateopener-9kk.6). MUST be
@@ -257,7 +260,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bundleIdentifier: Bundle.main.bundleIdentifier,
             environment: ProcessInfo.processInfo.environment
         ) {
-            let scheduler = AutomaticUpdateScheduler(settings: appSettings)
+            notificationPresenter.startHandlingClicks()
+            let scheduler = AutomaticUpdateScheduler(settings: appSettings) { manifest in
+                await notificationPresenter.postUpdateAvailable(manifest)
+            }
             observable.updateScheduler = scheduler
             if appSettings.automaticUpdateChecksEnabled {
                 scheduler.start()

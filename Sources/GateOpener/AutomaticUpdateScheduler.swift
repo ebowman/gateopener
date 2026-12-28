@@ -4,14 +4,16 @@ import os
 
 /// Runs `UpdateChecker.checkSilently()` on the schedule given by
 /// `UpdateSchedulePolicy`: after an initial delay, then on a repeating tick,
-/// and on wake from sleep (timers do not fire while asleep). Never shows UI
-/// or activates the app.
+/// and on wake from sleep (timers do not fire while asleep). Never shows
+/// windows or activates the app; a found update is passed to
+/// `postNotification` at most once per version.
 @MainActor
 final class AutomaticUpdateScheduler {
     private static let logger = Logger(subsystem: "com.gateopener", category: "update-scheduler")
     private static let toleranceFraction = 0.1
 
     private let settings: AppSettings
+    private let postNotification: @MainActor (UpdateManifest) async -> Bool
     private var initialTimer: Timer?
     private var tickTimer: Timer?
     private var wakeObserver: (any NSObjectProtocol)?
@@ -20,8 +22,11 @@ final class AutomaticUpdateScheduler {
     private var initialDelayElapsed = false
     private var isChecking = false
 
-    init(settings: AppSettings) {
+    /// - Parameter postNotification: returns whether the notification was
+    ///   delivered.
+    init(settings: AppSettings, postNotification: @escaping @MainActor (UpdateManifest) async -> Bool) {
         self.settings = settings
+        self.postNotification = postNotification
     }
 
     /// Does nothing if already started.
@@ -96,6 +101,7 @@ final class AutomaticUpdateScheduler {
                 Self.logger.notice("automatic check: up to date")
             case .updateAvailable(let manifest):
                 Self.logger.notice("automatic check: update available \(manifest.latestVersion, privacy: .public)")
+                await UpdateAnnouncement.notifyIfNeeded(manifest, settings: settings, post: postNotification)
             case .failed:
                 // `UpdateChecker` logs the reason.
                 Self.logger.notice("automatic check: failed")
