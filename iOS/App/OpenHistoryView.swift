@@ -27,6 +27,8 @@ struct OpenHistoryView: View {
     @State private var entries: [OpenJournalEntry] = []
     @State private var watchTransfers: [WatchHistoryStore.Transfer] = []
     @State private var isConfirmingClear = false
+    @State private var shareRequest: ShareRequest?
+    @State private var isShareFailed = false
 
     private var appVersion: String {
         let shortVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
@@ -113,10 +115,15 @@ struct OpenHistoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { reload() }
         .onAppear { reload() }
+        .logShareSheet(request: $shareRequest, failed: $isShareFailed)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if let shareText {
-                    ShareLink("Share", item: shareText)
+                    Button("Share") {
+                        shareRequest = ShareRequest.make(
+                            text: shareText, prefix: ShareLogFile.openHistoryPrefix)
+                        isShareFailed = shareRequest == nil
+                    }
                 }
             }
             ToolbarItem(placement: .secondaryAction) {

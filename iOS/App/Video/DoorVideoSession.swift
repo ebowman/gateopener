@@ -715,10 +715,13 @@ public final class DoorVideoSession: NSObject {
 
         guard isCurrent(attempt) else { return }
 
-        let resolvedStunAddresses = await IceServerList.resolveStunAddresses(
-            host: Self.stunHost, timeout: Self.stunResolveTimeout
+        let stunResolution = await IceServerList.resolveStunAddresses(
+            host: Self.stunHost, timeout: Self.stunResolveTimeout,
+            cache: StunAddressCache(defaults: SharedContainer.sharedDefaults() ?? .standard)
         )
         guard isCurrent(attempt) else { return }
+        diagnostics.append("[\(Self.diagTimestamp())] \(stunResolution.summary)")
+        let resolvedStunAddresses = stunResolution.addresses
         let iceServerURLs = IceServerList.urls(host: Self.stunHost, port: Self.stunPort, resolved: resolvedStunAddresses)
         let pathSummary = Self.currentPathSummary()
         Self.logger.info("STUN ICE servers: \(iceServerURLs, privacy: .public); path: \(pathSummary, privacy: .public)")
