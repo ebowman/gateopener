@@ -33,6 +33,9 @@ public final class AppSettings: @unchecked Sendable {
         static let notifyOnOpenSuccess = "ie.boboco.GateOpener.notifyOnOpenSuccess"
         static let watchProvisioningAppliedAt = "ie.boboco.GateOpener.watchProvisioningAppliedAt"
         static let dismissedLastPressId = "ie.boboco.GateOpener.dismissedLastPressId"
+        static let automaticUpdateChecksEnabled = "ie.boboco.GateOpener.automaticUpdateChecksEnabled"
+        static let lastUpdateCheckDate = "ie.boboco.GateOpener.lastUpdateCheckDate"
+        static let lastNotifiedUpdateVersion = "ie.boboco.GateOpener.lastNotifiedUpdateVersion"
 
         /// All keys owned by `AppSettings`. Used by `reset()` so unrelated
         /// UserDefaults keys (e.g. from other parts of the app, or the test
@@ -42,6 +45,7 @@ public final class AppSettings: @unchecked Sendable {
             showOpenConfirmationOverlay, autoShowDoorVideoOnOpen, cachedGates, allowOpenWhileLocked,
             autoStartDoorVideoOnLaunch, cachedCameraEndpointId, notifyOnOpenSuccess,
             watchProvisioningAppliedAt, dismissedLastPressId,
+            automaticUpdateChecksEnabled, lastUpdateCheckDate, lastNotifiedUpdateVersion,
         ]
     }
 
@@ -296,6 +300,32 @@ public final class AppSettings: @unchecked Sendable {
     public var cachedCameraEndpointId: String? {
         get { defaults.string(forKey: Keys.cachedCameraEndpointId) }
         set { defaults.set(newValue, forKey: Keys.cachedCameraEndpointId) }
+    }
+
+    /// Whether the app checks for updates on its own schedule (see
+    /// `UpdateSchedulePolicy`). Defaults to `true`.
+    public var automaticUpdateChecksEnabled: Bool {
+        get {
+            // Absent key means true (same as `allowOpenWhileLocked`);
+            // do not "simplify" to `defaults.bool(forKey:)`.
+            defaults.object(forKey: Keys.automaticUpdateChecksEnabled) == nil
+                ? true
+                : defaults.bool(forKey: Keys.automaticUpdateChecksEnabled)
+        }
+        set { defaults.set(newValue, forKey: Keys.automaticUpdateChecksEnabled) }
+    }
+
+    /// The timestamp of the most recent update check, or `nil` if none.
+    public var lastUpdateCheckDate: Date? {
+        get { defaults.object(forKey: Keys.lastUpdateCheckDate) as? Date }
+        set { defaults.set(newValue, forKey: Keys.lastUpdateCheckDate) }
+    }
+
+    /// The most recent update version the user was notified about, so the
+    /// same version is not announced twice.
+    public var lastNotifiedUpdateVersion: String? {
+        get { defaults.string(forKey: Keys.lastNotifiedUpdateVersion) }
+        set { defaults.set(newValue, forKey: Keys.lastNotifiedUpdateVersion) }
     }
 
     /// True if and only if a non-empty `selectedEndpointId` is present.

@@ -464,4 +464,56 @@ struct AppSettingsTests {
 
         #expect(settings.cachedCameraEndpointId == nil)
     }
+
+    // MARK: - automatic update checks (bead gateopener-5r4.1)
+
+    @Test func updateSettingsHaveDefaultsWhenUnset() {
+        let (defaults, cleanup) = makeSuite()
+        defer { cleanup() }
+
+        let settings = AppSettings(defaults: defaults)
+
+        #expect(settings.automaticUpdateChecksEnabled)
+        #expect(settings.lastUpdateCheckDate == nil)
+        #expect(settings.lastNotifiedUpdateVersion == nil)
+    }
+
+    @Test func updateSettingsRoundTripAcrossInstances() {
+        let (defaults, cleanup) = makeSuite()
+        defer { cleanup() }
+
+        let settings = AppSettings(defaults: defaults)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        settings.automaticUpdateChecksEnabled = false
+        settings.lastUpdateCheckDate = date
+        settings.lastNotifiedUpdateVersion = "1.4.0"
+
+        let settingsB = AppSettings(defaults: defaults)
+        #expect(!settingsB.automaticUpdateChecksEnabled)
+        #expect(settingsB.lastUpdateCheckDate == date)
+        #expect(settingsB.lastNotifiedUpdateVersion == "1.4.0")
+
+        settingsB.automaticUpdateChecksEnabled = true
+        settingsB.lastUpdateCheckDate = nil
+        settingsB.lastNotifiedUpdateVersion = nil
+        #expect(settings.automaticUpdateChecksEnabled)
+        #expect(settings.lastUpdateCheckDate == nil)
+        #expect(settings.lastNotifiedUpdateVersion == nil)
+    }
+
+    @Test func resetRestoresUpdateSettingsDefaults() {
+        let (defaults, cleanup) = makeSuite()
+        defer { cleanup() }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.automaticUpdateChecksEnabled = false
+        settings.lastUpdateCheckDate = Date()
+        settings.lastNotifiedUpdateVersion = "1.4.0"
+
+        settings.reset()
+
+        #expect(settings.automaticUpdateChecksEnabled)
+        #expect(settings.lastUpdateCheckDate == nil)
+        #expect(settings.lastNotifiedUpdateVersion == nil)
+    }
 }

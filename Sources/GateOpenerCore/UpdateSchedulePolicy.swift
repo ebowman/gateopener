@@ -1,0 +1,46 @@
+import Foundation
+
+/// Pure decisions for automatic update checking: when to check, and whether
+/// a found version is worth notifying about. Holds no timers and does no
+/// networking; the caller supplies the clock and the persisted state.
+public enum UpdateSchedulePolicy {
+    /// Minimum time between two automatic checks.
+    public static let defaultInterval: TimeInterval = 24 * 60 * 60
+    /// Delay after launch before the first check is considered.
+    public static let initialDelay: TimeInterval = 60
+    /// How often a running app re-evaluates `shouldCheck`.
+    public static let recheckTick: TimeInterval = 60 * 60
+
+    /// Whether an automatic update check is due.
+    ///
+    /// A `lastCheck` in the future means the clock was moved back; that
+    /// counts as due, so checks are not suppressed until the clock catches
+    /// up. An `interval` of zero or less is always due when `enabled`.
+    public static func shouldCheck(
+        now: Date,
+        lastCheck: Date?,
+        enabled: Bool,
+        interval: TimeInterval
+    ) -> Bool {
+        guard enabled else { return false }
+        guard interval > 0, let lastCheck else { return true }
+        return lastCheck > now || now.timeIntervalSince(lastCheck) >= interval
+    }
+
+    /// Whether the user should be notified about `availableVersion`.
+    ///
+    /// True when nothing was notified before, or when `availableVersion` is
+    /// strictly newer than `lastNotifiedVersion`. If either string is not a
+    /// `SemanticVersion`, true only when the two strings differ.
+    public static func shouldNotify(
+        availableVersion: String,
+        lastNotifiedVersion: String?
+    ) -> Bool {
+        guard let lastNotifiedVersion else { return true }
+        guard let available = SemanticVersion(availableVersion),
+              let lastNotified = SemanticVersion(lastNotifiedVersion) else {
+            return availableVersion != lastNotifiedVersion
+        }
+        return available > lastNotified
+    }
+}
