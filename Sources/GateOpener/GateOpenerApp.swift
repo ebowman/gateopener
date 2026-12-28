@@ -65,6 +65,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var appSettings: AppSettings!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // MUST stay first: nothing (hotkey, status item, notifications,
+        // network, keychain) may start until this is the only instance. Does
+        // not return if a newer instance is already running.
+        SingleInstanceGuard.enforce()
+
         #if DEBUG
         // DEBUG-only hardware-verification path (gateopener-12h.3, kept per
         // gateopener-12h.9): NOT part of normal app flow, gated behind an
