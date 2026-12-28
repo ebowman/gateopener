@@ -74,6 +74,18 @@ public enum UpdateFetcher {
     /// value were ever wrong — see that type's doc comment.
     public static let manifestURLString = "https://github.com/ebowman/gateopener/releases/latest/download/appcast.json"
 
+    /// `manifestURLString`, except that DEBUG builds honour a non-empty
+    /// `GATEOPENER_UPDATE_MANIFEST_URL` in `environment` (for verifying
+    /// against a local manifest). Release builds contain no override.
+    static func resolveManifestURLString(environment: [String: String]) -> String {
+        #if DEBUG
+        if let override = environment["GATEOPENER_UPDATE_MANIFEST_URL"], !override.isEmpty {
+            return override
+        }
+        #endif
+        return manifestURLString
+    }
+
     /// Fetches the manifest and compares it against `currentVersion`
     /// (expected to be `Bundle.main.CFBundleShortVersionString` or
     /// equivalent — this type never reads `Bundle` itself, mirroring
@@ -100,14 +112,16 @@ public enum UpdateFetcher {
         return .upToDate(manifest: manifest)
     }
 
-    /// Fetches and decodes the manifest at `manifestURLString`.
+    /// Fetches and decodes the manifest at `manifestURLString` (see
+    /// `resolveManifestURLString` for the DEBUG-only override).
     ///
     /// Separated from `checkForUpdate` so tests can exercise fetch/decode
     /// failures directly without needing a real `currentVersion` comparison
     /// to also succeed.
     public static func fetchManifest(session: URLSession = .shared) async throws -> UpdateManifest {
-        guard let url = URL(string: manifestURLString) else {
-            throw UpdateFetchError.invalidManifestURL(manifestURLString)
+        let urlString = resolveManifestURLString(environment: ProcessInfo.processInfo.environment)
+        guard let url = URL(string: urlString) else {
+            throw UpdateFetchError.invalidManifestURL(urlString)
         }
 
         let data: Data

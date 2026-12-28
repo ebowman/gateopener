@@ -15,42 +15,87 @@ import os
 /// public, so there is no reason for anything more elaborate than
 /// URLSession-GET-the-manifest-and-DMG.
 ///
-/// This type activates the app (`NSApp.activate`) when showing its alerts,
-/// same as `StatusItemController.menuShowAbout()` already does for the
-/// About panel. That is safe: "Check for Updates…" is only ever reached via
-/// a deliberate user click on the status-item menu, never triggered
-/// automatically or from a background timer — so it never competes with or
-/// disturbs `OverlayWindowController`'s `orderFrontRegardless`-only, never-
-/// activates guarantee for the gate-open confirmation / door-video panels.
+/// Two kinds of entry point:
+/// - `checkSilently()` never activates the app, shows an alert, or touches a
+///   window, so it cannot disturb `OverlayWindowController`'s never-activates
+///   guarantee.
+/// - `checkForUpdates()` and `promptToInstall(manifest:)` activate the app
+///   (`NSApp.activate`) to show alerts, so they must only be called in
+///   response to a deliberate user click, never from a timer.
+///
+/// Only one check or prompt runs at a time. While one is in progress,
+/// `checkSilently()` returns `.failed` at once without fetching, and the
+/// interactive entry points start nothing and only activate the app, which
+/// brings any alert already on screen forward.
 @MainActor
 enum UpdateChecker {
     private static let logger = Logger(subsystem: "com.gateopener", category: "update-checker")
 
+    /// The latest known available update, written by every check.
+    static let availableUpdateStore = AvailableUpdateStore()
+
+    private static let runner = UpdateCheckRunner(settings: AppSettings(), store: availableUpdateStore)
+
+    /// Checks without any UI.
+    static func checkSilently() async -> UpdateCheckOutcome {
+        let outcome = await runner.checkSilently(currentVersion: bundleVersion())
+        logFailure(outcome)
+        return outcome
+    }
+
     /// Entry point for the "Check for Updates…" menu item.
     static func checkForUpdates() {
-        Task {
+        runInteractively {
             await run()
         }
     }
 
-    private static func run() async {
-        let currentVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    /// Offers to install an already-known update, without refetching.
+    static func promptToInstall(manifest: UpdateManifest) {
+        runInteractively {
+            await offerInstall(manifest: manifest, currentVersion: bundleVersion())
+        }
+    }
 
-        let result: UpdateCheckResult
-        do {
-            result = try await UpdateFetcher.checkForUpdate(currentVersion: currentVersion)
-        } catch {
-            presentError(message: describeFetchError(error))
+    private static func runInteractively(_ operation: @escaping @MainActor () async -> Void) {
+        guard runner.begin() else {
+            NSApp.activate(ignoringOtherApps: true)
             return
         }
+        Task {
+            defer { runner.end() }
+            await operation()
+        }
+    }
 
-        switch result {
+    private static func run() async {
+        let currentVersion = bundleVersion()
+        let outcome = await runner.fetchAndRecord(currentVersion: currentVersion)
+        logFailure(outcome)
+
+        switch outcome {
+        case .failed(let message):
+            presentError(message: message)
         case .upToDate:
             presentUpToDate()
         case .updateAvailable(let manifest):
-            let shouldInstall = presentUpdateAvailable(manifest: manifest, currentVersion: currentVersion)
-            guard shouldInstall else { return }
-            await downloadVerifyAndInstall(manifest: manifest)
+            await offerInstall(manifest: manifest, currentVersion: currentVersion)
+        }
+    }
+
+    private static func offerInstall(manifest: UpdateManifest, currentVersion: String) async {
+        let shouldInstall = presentUpdateAvailable(manifest: manifest, currentVersion: currentVersion)
+        guard shouldInstall else { return }
+        await downloadVerifyAndInstall(manifest: manifest)
+    }
+
+    private static func bundleVersion() -> String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    }
+
+    private static func logFailure(_ outcome: UpdateCheckOutcome) {
+        if case .failed(let message) = outcome {
+            logger.error("update check failed: \(message, privacy: .public)")
         }
     }
 
@@ -69,7 +114,7 @@ enum UpdateChecker {
         do {
             dmgURL = try await UpdateFetcher.downloadDMG(manifest: manifest)
         } catch {
-            presentError(message: "Could not download the update: \(describeFetchError(error))")
+            presentError(message: "Could not download the update: \(UpdateCheckOutcome.describe(error))")
             return
         }
 
@@ -138,25 +183,5 @@ enum UpdateChecker {
 
     private static func currentVersionString() -> String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
-    }
-
-    private static func describeFetchError(_ error: Error) -> String {
-        guard let fetchError = error as? UpdateFetchError else {
-            return error.localizedDescription
-        }
-        switch fetchError {
-        case .invalidManifestURL:
-            return "The update manifest URL is invalid."
-        case .network(let message):
-            return "Network error: \(message)"
-        case .badResponse(let status):
-            return "Update server returned an unexpected response (status \(status))."
-        case .malformedManifest:
-            return "The update manifest could not be read."
-        case .downloadFailed(let message):
-            return "Download failed: \(message)"
-        case .downloadBadResponse(let status):
-            return "Update server returned an unexpected response while downloading (status \(status))."
-        }
     }
 }
