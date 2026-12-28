@@ -10,6 +10,8 @@
 # - Never invokes sudo. If /Applications is not writable, prints the exact
 #   command for the operator to run and exits non-zero.
 # - Verifies the ad-hoc signature survives the copy.
+# - Once the installed copy is verified, deletes the staged
+#   build/GateOpener.app (left in place if any earlier step fails).
 # - Relaunches the app from /Applications.
 #
 # Idempotent: safe to run repeatedly.
@@ -20,7 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 APP_NAME="GateOpener"
-SRC_BUNDLE="${REPO_ROOT}/${APP_NAME}.app"
+SRC_BUNDLE="${REPO_ROOT}/build/${APP_NAME}.app"
 DEST_DIR="/Applications"
 DEST_BUNDLE="${DEST_DIR}/${APP_NAME}.app"
 DEST_BIN="${DEST_BUNDLE}/Contents/MacOS/${APP_NAME}"
@@ -147,6 +149,14 @@ if ! codesign --verify --deep --strict "${DEST_BUNDLE}"; then
     exit 1
 fi
 echo "    Signature OK."
+
+# --- Step: remove the staged bundle --------------------------------------
+
+# Only the installed copy should remain launchable. Path-guarded rm -rf.
+if [ -n "${SRC_BUNDLE}" ] && [[ "${SRC_BUNDLE}" == */build/GateOpener.app ]]; then
+    rm -rf "${SRC_BUNDLE}"
+    echo "==> Removed staged bundle: ${SRC_BUNDLE}"
+fi
 
 # --- Step: relaunch from /Applications -----------------------------------
 

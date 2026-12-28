@@ -14,7 +14,7 @@
 #   scripts/read-app-version.sh build               # prints CFBundleVersion (build number)
 #   scripts/read-app-version.sh [path-to-App.app] short|build
 #
-# If no bundle path is given, defaults to GateOpener.app in the repo root
+# If no bundle path is given, defaults to build/GateOpener.app
 # (i.e. the output of scripts/build-app.sh run with no arguments).
 #
 # Exits non-zero with a message on stderr if the bundle or the requested
@@ -34,7 +34,7 @@ if [ "$#" -eq 2 ]; then
     APP_BUNDLE="$1"
     FIELD="$2"
 elif [ "$#" -eq 1 ]; then
-    APP_BUNDLE="${REPO_ROOT}/GateOpener.app"
+    APP_BUNDLE="${REPO_ROOT}/build/GateOpener.app"
     FIELD="$1"
 else
     usage

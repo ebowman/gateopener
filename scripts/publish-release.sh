@@ -82,7 +82,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 APP_NAME="GateOpener"
-APP_BUNDLE="${REPO_ROOT}/${APP_NAME}.app"
+APP_BUNDLE="${REPO_ROOT}/build/${APP_NAME}.app"
 MANIFEST_NAME="appcast.json"
 
 # --- parse_github_remote --------------------------------------------------

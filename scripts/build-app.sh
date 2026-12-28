@@ -4,7 +4,8 @@
 # ad-hoc code-signs the result.
 #
 # Usage: scripts/build-app.sh
-# Output: GateOpener.app in the repo root (path printed on success).
+# Output: build/GateOpener.app (path printed on success). The only install
+# location is /Applications (see scripts/install.sh).
 #
 # Idempotent: safe to run repeatedly from a clean checkout — always removes
 # any stale bundle first and rebuilds from scratch.
@@ -16,10 +17,34 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 APP_NAME="GateOpener"
 BUNDLE_ID="ie.boboco.GateOpener"
-APP_BUNDLE="${REPO_ROOT}/${APP_NAME}.app"
+APP_BUNDLE="${REPO_ROOT}/build/${APP_NAME}.app"
 CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
+
+# Older versions of this script wrote the bundle into the repo root. Remove
+# that leftover so it cannot be launched by accident, but never pull it out
+# from under a running process.
+LEGACY_BUNDLE="$(cd "${REPO_ROOT}" && pwd -P)/${APP_NAME}.app"
+if [ -e "${LEGACY_BUNDLE}" ]; then
+    # pgrep -f takes a regex: escape the path and anchor it so that only this
+    # exact executable matches.
+    LEGACY_PATTERN="^$(printf '%s' "${LEGACY_BUNDLE}/Contents/MacOS/${APP_NAME}" \
+        | sed 's/[][\.*^$+?(){}|]/\\&/g')( |\$)"
+    pgrep_status=0
+    pgrep -f "${LEGACY_PATTERN}" >/dev/null 2>&1 || pgrep_status=$?
+    # Delete only on a definite "no match" (1), never on a pgrep error.
+    if [ "${pgrep_status}" -eq 1 ]; then
+        if [ -n "${LEGACY_BUNDLE}" ] && [[ "${LEGACY_BUNDLE}" == */GateOpener.app ]]; then
+            rm -rf "${LEGACY_BUNDLE}"
+            echo "==> Removed legacy bundle: ${LEGACY_BUNDLE}"
+        fi
+    else
+        echo "warning: a legacy bundle is in use (or could not be checked); not deleting it:" >&2
+        echo "warning:     ${LEGACY_BUNDLE}" >&2
+        echo "warning: quit it and re-run this script to remove it." >&2
+    fi
+fi
 
 # Version: SINGLE AUTHORITATIVE SOURCE is the repo-root VERSION file (bump
 # it by hand as releases happen). Everything else — this script's

@@ -15,7 +15,8 @@ DerivedData/
 *.dmg
 
 # xcodegen-generated Xcode project (regenerate with `make xcodeproj`) and
-# xcodebuild output directory.
+# build output directory (xcodebuild archives, and the macOS app staged by
+# scripts/build-app.sh).
 GateOpener.xcodeproj/
 build/
 

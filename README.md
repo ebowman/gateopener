@@ -76,12 +76,12 @@ Build a real, launchable `GateOpener.app` yourself:
 scripts/build-app.sh
 ```
 
-This runs `swift build -c release`, assembles `GateOpener.app` in the repo
-root with the correct bundle layout (`Contents/MacOS`, `Contents/Resources`,
+This runs `swift build -c release`, assembles `build/GateOpener.app`
+with the correct bundle layout (`Contents/MacOS`, `Contents/Resources`,
 `Contents/Info.plist`), regenerates the app icon from
 `Resources/AppIcon.svg`, and code-signs the bundle. The script is
 idempotent — re-running it from a clean checkout always removes any stale
-`GateOpener.app` first and produces the same result.
+`build/GateOpener.app` first and produces the same result.
 
 **Signing note for contributors:** `scripts/build-app.sh` resolves a
 Developer ID signing identity if one is available in your keychain
@@ -102,8 +102,9 @@ scripts/install.sh
 
 This builds first, then quits any running instance, copies the new bundle
 into `/Applications` atomically (staged copy + `mv`, so a failure never
-leaves a half-replaced app), verifies the signature survived the copy, and
-relaunches it. It never calls `sudo`; if `/Applications` isn't writable
+leaves a half-replaced app), verifies the signature survived the copy,
+deletes the staged `build/GateOpener.app` (so `/Applications` holds the only
+copy), and relaunches it. It never calls `sudo`; if `/Applications` isn't writable
 without elevation it prints the exact command to run yourself instead of
 escalating on its own.
 
@@ -173,7 +174,7 @@ the API key configured above lacks cloud-signing permission.
 Producing and publishing a distributable release is a four-stage pipeline:
 
 ```bash
-scripts/build-app.sh        # build + sign GateOpener.app
+scripts/build-app.sh        # build + sign build/GateOpener.app
 scripts/make-dmg.sh         # package it into a signed DMG
 scripts/notarize-dmg.sh     # submit to Apple, wait, staple the ticket
 make release                # generate the update manifest and publish
