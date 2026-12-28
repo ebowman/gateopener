@@ -68,6 +68,35 @@ The simplest path is the prebuilt app:
 Released DMGs are signed with a Developer ID certificate and notarized by
 Apple, so Gatekeeper should let them run without extra steps.
 
+## Updates
+
+GateOpener checks GitHub Releases for a newer version:
+
+- about a minute after every launch, however recently it last checked;
+- then at most once every 24 hours while it is running;
+- after the Mac wakes from sleep, if 24 hours have passed since the last check.
+
+A failed check does not count. If there has been no successful check in the
+last 24 hours, it is retried within about an hour. Otherwise (for example, the
+check after launch failed) the next automatic check comes 24 hours after the
+last successful one, or at the next launch.
+
+Automatic checks never open a window or take focus. When there is a newer
+version, the menu-bar menu's update item reads **Update Available: <version>…**,
+and you get one notification for that version if GateOpener already has
+permission to send notifications (the update check does not ask for it).
+Nothing is downloaded or installed until you choose the menu item or click the
+notification and then confirm with **Install and Relaunch**.
+
+Automatic checks are on by default. To turn them off, clear **Automatically
+check for updates** in Settings; the **Last checked** line under it shows when
+a check last succeeded. **Check for Updates…** in the menu still works with
+automatic checks off. Signing out resets all settings, which turns automatic
+checks back on (if they were off, they start again at the next launch).
+
+Only a higher version number counts as an update. A copy you built yourself
+with the same version as the latest release is treated as up to date.
+
 ## Build from source
 
 Build a real, launchable `GateOpener.app` yourself:
@@ -191,6 +220,17 @@ notarized all fail fast with a specific, actionable message naming which
 check failed. It is **not** part of `make`'s default target, so a bare
 `make` or `make all` never publishes anything; only running `make release`
 deliberately does.
+
+Release checklist: after publishing, confirm that
+`https://github.com/<owner>/<repo>/releases/latest/download/appcast.json`
+advertises the new version:
+
+```bash
+curl -fsSL https://github.com/ebowman/gateopener/releases/latest/download/appcast.json
+```
+
+Installed copies with automatic checks on pick up whatever that URL serves
+within about a day.
 
 This requires, on the machine doing the release:
 

@@ -33,6 +33,65 @@ runs, and it never contacts the real service or opens a real gate.
 `GATEOPENER_MOCK` and `GATEOPENER_MOCK_SELFTEST` are the load-bearing
 variables).
 
+## Testing the update check
+
+Automatic checks run only from an app bundle, and not in mock, self-test or
+video-verification mode (`GATEOPENER_MOCK`, `GATEOPENER_MOCK_SELFTEST`,
+`GATEOPENER_VERIFY_DOOR_VIDEO`), so `swift run` does not exercise them.
+
+DEBUG builds read the manifest URL from `GATEOPENER_UPDATE_MANIFEST_URL`;
+release builds, including what `scripts/build-app.sh` produces, ignore it. The
+manifest must be served over HTTP(S): a `file://` URL fails the status check.
+
+To try the flow without publishing a release, put a debug binary in a copy of
+the bundle with a **different bundle identifier**. A second
+`ie.boboco.GateOpener` bundle would make the single-instance guard terminate
+the copy you already have running.
+
+```bash
+scripts/build-app.sh && swift build
+dir="$(mktemp -d)"
+app="$dir/GateOpenerUpdateTest.app"
+cp -R build/GateOpener.app "$app"
+cp "$(swift build --show-bin-path)/GateOpener" "$app/Contents/MacOS/GateOpener"
+plutil -replace CFBundleIdentifier -string ie.boboco.GateOpener.updatetest "$app/Contents/Info.plist"
+codesign --force --deep --sign - "$app"
+
+mkdir "$dir/feed"
+cat > "$dir/feed/appcast.json" <<'JSON'
+{"latestVersion": "999.0.0", "notes": "Test", "dmgURL": "https://github.com/ebowman/gateopener/releases/download/v999.0.0/GateOpener-999.0.0.dmg", "dmgSHA256": "0000000000000000000000000000000000000000000000000000000000000000"}
+JSON
+python3 -m http.server 8000 --bind 127.0.0.1 --directory "$dir/feed" &
+GATEOPENER_UPDATE_MANIFEST_URL=http://127.0.0.1:8000/appcast.json "$app/Contents/MacOS/GateOpener"
+```
+
+About a minute after launch the menu should read **Update Available: 999.0.0…**.
+A notification appears only if the test copy has notification permission. Quit
+the test copy and stop the server (`kill %1`) when done.
+
+- **Do not sign in (or out) in the test copy.** It has its own settings, so it
+  has no selected gate and Settings opens by itself with a sign-in form. The
+  update test needs no account. The test copy shares your installed copy's
+  Keychain items (macOS may ask for access): signing in overwrites the stored
+  credentials, and if login, gate discovery or gate selection then fails, the
+  credentials and tokens are deleted, which signs out your installed copy.
+  Signing out deletes them too.
+- A fresh test copy cannot open the gate unless someone signs in, which is the
+  thing not to do.
+- Never click through to install from the test copy. With the bundle name
+  used here the test copy quits and the swap script then aborts, because the
+  DMG holds `GateOpener.app`, not `GateOpenerUpdateTest.app`. If the test
+  bundle were itself named `GateOpener.app`, the installed update would
+  relaunch as the real `ie.boboco.GateOpener`, whose single-instance guard
+  would terminate your running installed copy.
+- This recipe as a whole was written from the code and has not been run exactly
+  as written (a similar procedure with extra stubbing was used during
+  development).
+- Overriding the manifest does not relax verification: `UpdateInstaller.verify`
+  still requires an HTTPS DMG on `github.com`, a matching SHA-256 and
+  notarization. With the placeholder manifest above, **Install and Relaunch**
+  fails and changes nothing.
+
 ## Before opening a pull request
 
 - Run `swift build` and `swift test` locally; both must pass.

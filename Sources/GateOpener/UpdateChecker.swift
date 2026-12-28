@@ -3,10 +3,10 @@ import Foundation
 import GateOpenerCore
 import os
 
-/// Drives the status menu's update item: fetch the manifest, compare
-/// versions, verify a candidate DMG, and (only on explicit user
-/// confirmation) hand off to `UpdateInstallerRunner` for the irreversible
-/// swap.
+/// Drives update checking and installing, for both the status menu's update
+/// item and `AutomaticUpdateScheduler`: fetch the manifest, compare versions,
+/// verify a candidate DMG, and (only on explicit user confirmation) hand off
+/// to `UpdateInstallerRunner` for the irreversible swap.
 ///
 /// Deliberately plain: an `NSAlert` per state (checking is implicit/none,
 /// up-to-date, update-available-with-confirm, error) and nothing else. No
