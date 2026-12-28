@@ -522,6 +522,50 @@ function filterAnswerToRelayOnly(answerSdp) {
   return { sdp: filtered, removed, kept, malformed, applied: true, reason: "" };
 }
 
+// Call-mode offer filter (bead gateopener-1pm.7): with the microphone granted
+// WebKit offers real host candidates, and the door then connects straight to
+// the phone's LAN address (a peer-reflexive pair that outranks the relay).
+// Removes every well-formed "a=candidate:" line of type host (mDNS ".local"
+// included) and preserves every other byte, including line endings. Malformed
+// lines are left in place and counted. With no well-formed srflx or relay
+// candidate at all the offer is returned unmodified. Only the copy published
+// to native is filtered; the pc's localDescription is never touched.
+function filterOfferForCallMode(offerSdp) {
+  const removed = { host: 0 };
+  const kept = { srflx: 0, relay: 0, other: 0 };
+  // Even indexes are lines, odd indexes are their line terminators.
+  const parts = offerSdp.split(/(\r?\n)/);
+  let filtered = "";
+  let malformed = 0;
+  for (let index = 0; index < parts.length; index += 2) {
+    const line = parts[index];
+    const terminator = parts[index + 1] || "";
+    if (line.indexOf("a=candidate:") === 0) {
+      const type = parseAnswerCandidateType(line);
+      if (type === null) {
+        malformed += 1; // left in place
+      } else if (type === "host") {
+        removed.host += 1;
+        continue;
+      } else {
+        kept[type === "srflx" || type === "relay" ? type : "other"] += 1;
+      }
+    }
+    filtered += line + terminator;
+  }
+  if (kept.srflx === 0 && kept.relay === 0) {
+    return {
+      sdp: offerSdp,
+      removed: { host: 0 },
+      kept,
+      applied: false,
+      reason: "no reflexive candidate",
+      malformed,
+    };
+  }
+  return { sdp: filtered, removed, kept, applied: true, reason: "", malformed };
+}
+
 // CALL MODE helpers (bead gateopener-1pm.3): all three below only ever get
 // called from call-mode-gated call sites, but are pure functions of an SDP
 // string so they impose no behavior on a view session either way.
@@ -628,11 +672,19 @@ async function negotiate() {
   window.__state.pc = pc;
 
   pc.oniceconnectionstatechange = () => { logMsg("iceConnectionState=" + pc.iceConnectionState); diag("iceConnectionState=" + pc.iceConnectionState); };
+  let callAudioLogged = false;
   pc.onconnectionstatechange = () => {
     logMsg("connectionState=" + pc.connectionState);
     diag("connectionState=" + pc.connectionState);
     if (pc.connectionState === "connected") {
       startSelectedPairPolling(pc);
+      if (callMode && !callAudioLogged) {
+        callAudioLogged = true;
+        const audioEl = document.getElementById("a");
+        diag("call audio: mic track enabled=" + micTrack.enabled + " muted=" + micTrack.muted +
+          " readyState=" + micTrack.readyState + "; door audio element paused=" +
+          (audioEl ? audioEl.paused : "?") + " readyState=" + (audioEl ? audioEl.readyState : "?"));
+      }
     }
   };
   pc.onsignalingstatechange = () => { logMsg("signalingState=" + pc.signalingState); diag("signalingState=" + pc.signalingState); };
@@ -719,7 +771,11 @@ async function negotiate() {
         } else {
           audioEl.srcObject = new MediaStream([event.track]);
         }
-        window.ensurePlaying("a");
+        window.ensurePlaying("a").then((status) => {
+          if (status.indexOf("rejected:") === 0) {
+            diag("door audio play failed: " + status.substring("rejected:".length));
+          }
+        });
       }
     }
   };
@@ -779,7 +835,18 @@ async function negotiate() {
   const ruleLabel = ICE_WAIT_RULE_LABELS[iceWaitResult] || iceWaitResult;
   logMsg("ICE snapshot published (" + ruleLabel + "), offer ready");
   diag("ICE snapshot published: " + ruleLabel);
-  window.__state.offerSdp = offerSdp;
+  // CALL MODE (bead gateopener-1pm.7): strip host candidates from the copy
+  // published for rtc/offer. View mode publishes offerSdp itself.
+  let publishedSdp = offerSdp;
+  if (callMode && offerSdp) {
+    const offerFilter = filterOfferForCallMode(offerSdp);
+    publishedSdp = offerFilter.sdp;
+    diag(offerFilter.applied
+      ? "offer filter: call mode, removed host=" + offerFilter.removed.host + ", kept srflx=" + offerFilter.kept.srflx +
+        " relay=" + offerFilter.kept.relay + " other=" + offerFilter.kept.other + ", malformed left=" + offerFilter.malformed
+      : "offer filter: not applied (" + offerFilter.reason + "), offer used unmodified");
+  }
+  window.__state.offerSdp = publishedSdp;
   window.__state.offerReady = true;
 }
 
@@ -1069,16 +1136,28 @@ function startSelectedPairPolling(pc) {
       // inbound-rtp counters show whether media is actually arriving.
       let videoPackets = 0;
       let framesDecoded = 0;
+      // "?" means the report is absent. Only logged in call mode.
+      let audioIn = "?";
+      let audioOut = "?";
       stats.forEach((report) => {
         if (report.type === 'inbound-rtp' && report.kind === 'video') {
           videoPackets = report.packetsReceived || 0;
           framesDecoded = report.framesDecoded || 0;
         }
+        if (report.type === 'inbound-rtp' && report.kind === 'audio') {
+          audioIn = report.packetsReceived || 0;
+        }
+        if (report.type === 'outbound-rtp' && report.kind === 'audio') {
+          audioOut = report.packetsSent || 0;
+        }
       });
+      const audioCounters = window.__CALL_MODE__ === true
+        ? " audioIn=" + audioIn + " audioOut=" + audioOut
+        : "";
       diag("selected pair: local(type=" + (local ? local.candidateType : "?") + " family=" + addressFamily(local ? local.address : null) +
         ") remote(type=" + (remote ? remote.candidateType : "?") + " family=" + addressFamily(remote ? remote.address : null) +
         ") state=" + pair.state + " bytesReceived=" + (pair.bytesReceived || 0) +
-        " videoPackets=" + videoPackets + " framesDecoded=" + framesDecoded);
+        " videoPackets=" + videoPackets + " framesDecoded=" + framesDecoded + audioCounters);
     } catch (err) {
       // Best-effort diagnostics only; never let a polling failure surface.
     }

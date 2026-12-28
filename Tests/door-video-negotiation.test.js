@@ -123,6 +123,8 @@ function makeFakeMicTrack(label = "Fake Mic") {
     kind: "audio",
     label,
     enabled: true,
+    muted: false,
+    readyState: "live",
     stopped: false,
     stop() { this.stopped = true; },
   };
@@ -892,6 +894,162 @@ async function applyAnswerSetsFilteredSdpAndEmitsDiag() {
   )));
 }
 
+// gateopener-1pm.7: call-mode offer filter. Documentation addresses only.
+const OFFER_HOST = "a=candidate:1 1 udp 2122260223 192.0.2.5 40001 typ host generation 0";
+const OFFER_MDNS = "a=candidate:2 1 udp 2122260223 1f2e3d4c-aaaa-bbbb-cccc-0123456789ab.local 40002 typ host";
+const OFFER_V6_HOST = "a=candidate:3 1 udp 2122260222 2001:db8::5 40003 typ host";
+const OFFER_TCP_HOST = "a=candidate:4 1 tcp 1518280447 192.0.2.5 9 typ host tcptype active";
+const OFFER_SRFLX = "a=candidate:5 1 udp 1686052607 198.51.100.10 33310 typ srflx raddr 192.0.2.5 rport 40001";
+const OFFER_RELAY = "a=candidate:6 1 udp 41885439 198.51.100.20 51735 typ relay raddr 198.51.100.10 rport 33310";
+const OFFER_HEAD = ["v=0", "a=group:BUNDLE 0 1 2", "m=audio 33310 UDP/TLS/RTP/SAVPF 111 8", "c=IN IP4 198.51.100.10", "a=mid:0", "a=sendrecv"];
+const OFFER_VIDEO = ["m=video 9 UDP/TLS/RTP/SAVPF 96", "c=IN IP4 0.0.0.0", "a=mid:1", "a=recvonly"];
+const OFFER_DATA = ["m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "a=mid:2"];
+const OFFER_TAIL = ["a=end-of-candidates"];
+
+function runOfferFilter(sdp) {
+  return JSON.parse(JSON.stringify(loadPage().context.filterOfferForCallMode(sdp)));
+}
+
+function offerFilterRemovesHostKeepsSrflx() {
+  assert.deepEqual(runOfferFilter(makeAnswer([...OFFER_HEAD, OFFER_HOST, OFFER_SRFLX, ...OFFER_TAIL])), {
+    sdp: makeAnswer([...OFFER_HEAD, OFFER_SRFLX, ...OFFER_TAIL]),
+    removed: { host: 1 },
+    kept: { srflx: 1, relay: 0, other: 0 },
+    applied: true,
+    reason: "",
+    malformed: 0,
+  });
+}
+
+function offerFilterRemovesMdnsIpv6AndTcpHostsInEveryMSection() {
+  const result = runOfferFilter(makeAnswer([
+    ...OFFER_HEAD, OFFER_MDNS, OFFER_V6_HOST, OFFER_SRFLX,
+    ...OFFER_VIDEO, OFFER_TCP_HOST, OFFER_HOST, OFFER_RELAY,
+    ...OFFER_DATA, OFFER_MDNS, ...OFFER_TAIL,
+  ]));
+  assert.equal(result.sdp, makeAnswer([
+    ...OFFER_HEAD, OFFER_SRFLX, ...OFFER_VIDEO, OFFER_RELAY, ...OFFER_DATA, ...OFFER_TAIL,
+  ]));
+  assert.deepEqual(result.removed, { host: 5 });
+  assert.deepEqual(result.kept, { srflx: 1, relay: 1, other: 0 });
+}
+
+function offerFilterWithoutReflexiveReturnsOfferUnmodified() {
+  const prflx = "a=candidate:7 1 udp 1 192.0.2.11 40000 typ prflx";
+  for (const lines of [[OFFER_HOST, OFFER_MDNS], [OFFER_HOST, prflx, "a=candidate:bad typ srflx"], []]) {
+    const sdp = makeAnswer([...OFFER_HEAD, ...lines, ...OFFER_TAIL]);
+    const result = runOfferFilter(sdp);
+    assert.equal(result.sdp, sdp);
+    assert.equal(result.applied, false);
+    assert.equal(result.reason, "no reflexive candidate");
+    assert.deepEqual(result.removed, { host: 0 });
+  }
+}
+
+function offerFilterLeavesMalformedHostLineAndCountsIt() {
+  const bad = "a=candidate:bad 1 udp 1 not-an-ip 40000 typ host";
+  const result = runOfferFilter(makeAnswer([bad, OFFER_HOST, OFFER_SRFLX]));
+  assert.equal(result.sdp, makeAnswer([bad, OFFER_SRFLX]));
+  assert.equal(result.malformed, 1);
+  assert.deepEqual(result.removed, { host: 1 });
+}
+
+function offerFilterPreservesLineEndingsAndNonCandidateLines() {
+  const other = "a=x-note:typ host";
+  for (const eol of ["\r\n", "\n"]) {
+    const result = runOfferFilter(makeAnswer(
+      [...OFFER_HEAD, other, OFFER_HOST, OFFER_SRFLX, ...OFFER_VIDEO, ...OFFER_TAIL], eol
+    ));
+    assert.equal(result.sdp, makeAnswer([...OFFER_HEAD, other, OFFER_SRFLX, ...OFFER_VIDEO, ...OFFER_TAIL], eol));
+  }
+}
+
+function offerFilterIsIdempotent() {
+  const once = runOfferFilter(makeAnswer([...OFFER_HEAD, OFFER_HOST, OFFER_SRFLX, ...OFFER_TAIL]));
+  const twice = runOfferFilter(once.sdp);
+  assert.equal(twice.sdp, once.sdp);
+  assert.deepEqual(twice.removed, { host: 0 });
+}
+
+async function publishOffer(callMode, lines) {
+  const { context } = loadPage();
+  FakePeerConnection.initialGatheringState = "complete";
+  FakePeerConnection.initialSdp = makeAnswer(lines);
+  if (callMode) context.__CALL_MODE__ = true;
+  const sdp = await context.startNegotiation();
+  const pc = FakePeerConnection.instances[0];
+  assert.equal(pc.localDescription.sdp, makeAnswer(lines), "localDescription must be untouched");
+  assert.equal(sdp, context.__state.offerSdp);
+  return { context, sdp, pc };
+}
+
+async function viewModePublishesByteIdenticalOfferAndNoFilterLine() {
+  const lines = [...OFFER_HEAD, OFFER_HOST, OFFER_SRFLX, ...OFFER_TAIL];
+  const { context, sdp, pc } = await publishOffer(false, lines);
+  assert.equal(sdp, makeAnswer(lines));
+  pc.connectionState = "connected";
+  pc.dispatch("connectionstatechange");
+  assert.equal(context.__diag.some((line) => /offer filter:|call audio:|audioIn=/.test(line)), false);
+}
+
+async function callModePublishesFilteredOfferAndLogsIt() {
+  const { context, sdp } = await publishOffer(true, [...OFFER_HEAD, OFFER_HOST, OFFER_SRFLX, ...OFFER_TAIL]);
+  assert.equal(sdp, makeAnswer([...OFFER_HEAD, OFFER_SRFLX, ...OFFER_TAIL]));
+  assert.ok(context.__diag.some((line) => line.endsWith(
+    "offer filter: call mode, removed host=1, kept srflx=1 relay=0 other=0, malformed left=0"
+  )));
+
+  const unfiltered = await publishOffer(true, [...OFFER_HEAD, OFFER_HOST]);
+  assert.equal(unfiltered.sdp, makeAnswer([...OFFER_HEAD, OFFER_HOST]));
+  assert.ok(unfiltered.context.__diag.some((line) => line.endsWith(
+    "offer filter: not applied (no reflexive candidate), offer used unmodified"
+  )));
+}
+
+async function callModeLogsCallAudioOnceAtConnected() {
+  const { context, pc } = await publishOffer(true, [...OFFER_HEAD, OFFER_SRFLX]);
+  pc.connectionState = "connected";
+  pc.dispatch("connectionstatechange");
+  pc.dispatch("connectionstatechange");
+  const lines = context.__diag.filter((line) => line.includes("call audio: "));
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].endsWith(
+    "call audio: mic track enabled=true muted=false readyState=live; door audio element paused=true readyState=0"
+  ));
+}
+
+async function callModeSelectedPairLineReportsAudioCounters() {
+  const { context } = loadPage();
+  context.__CALL_MODE__ = true;
+  let poll;
+  context.setInterval = (callback) => { poll = callback; return 1; };
+  const reports = new Map([
+    ["T", { type: "transport", selectedCandidatePairId: "P" }],
+    ["P", { type: "candidate-pair", state: "succeeded", bytesReceived: 7 }],
+  ]);
+  context.startSelectedPairPolling({ getStats: async () => reports });
+  const lastLine = () => context.__diag.filter((line) => line.includes("selected pair: ")).pop();
+
+  await poll();
+  assert.ok(lastLine().endsWith("framesDecoded=0 audioIn=? audioOut=?"));
+  reports.set("I", { type: "inbound-rtp", kind: "audio", packetsReceived: 11 });
+  reports.set("O", { type: "outbound-rtp", kind: "audio", packetsSent: 13 });
+  await poll();
+  assert.ok(lastLine().endsWith("framesDecoded=0 audioIn=11 audioOut=13"));
+}
+
+async function callModeLogsDoorAudioPlayRejection() {
+  const { context, pc } = await publishOffer(true, [...OFFER_HEAD, OFFER_SRFLX]);
+  context.document.getElementById("a").play = () => {
+    const error = new Error("blocked");
+    error.name = "NotAllowedError";
+    return Promise.reject(error);
+  };
+  pc.ontrack({ track: { kind: "audio", id: "t" }, streams: [{}] });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.ok(context.__diag.some((line) => line.endsWith("door audio play failed: NotAllowedError")));
+}
+
 // A test awaiting a promise that never settles would otherwise let node exit 0
 // silently; fail loudly instead.
 let completed = false;
@@ -937,6 +1095,17 @@ process.on("exit", () => {
   relayOnlyFilterAcceptsUppercaseTypMdnsAndExtensions();
   await selectedPairLineReportsVideoInboundCounters();
   await applyAnswerSetsFilteredSdpAndEmitsDiag();
+  offerFilterRemovesHostKeepsSrflx();
+  offerFilterRemovesMdnsIpv6AndTcpHostsInEveryMSection();
+  offerFilterWithoutReflexiveReturnsOfferUnmodified();
+  offerFilterLeavesMalformedHostLineAndCountsIt();
+  offerFilterPreservesLineEndingsAndNonCandidateLines();
+  offerFilterIsIdempotent();
+  await viewModePublishesByteIdenticalOfferAndNoFilterLine();
+  await callModePublishesFilteredOfferAndLogsIt();
+  await callModeLogsCallAudioOnceAtConnected();
+  await callModeSelectedPairLineReportsAudioCounters();
+  await callModeLogsDoorAudioPlayRejection();
   completed = true;
   console.log("door-video negotiation tests passed");
 })().catch((error) => {
