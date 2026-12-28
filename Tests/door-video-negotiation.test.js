@@ -736,6 +736,162 @@ async function zeroCandidatesAt3sDoesNotRejectEarly() {
   assert.equal(outcome.code, "ice-gathering-timeout");
 }
 
+// gateopener-re9: relay-only answer filter. Documentation addresses only.
+const SRFLX_LINE_1 = "a=candidate:S1 1 UDP 1694498815 198.51.100.10 33310 typ srflx raddr 192.0.2.10 rport 33310";
+const SRFLX_LINE_2 = "a=candidate:S2 1 UDP 1694498559 198.51.100.11 33311 typ srflx raddr 192.0.2.10 rport 33311";
+const DOOR_HOST_LINE = "a=candidate:H1 1 UDP 2130706431 192.0.2.10 33310 typ host";
+const RELAY_LINE = "a=candidate:R1 1 UDP 16777215 198.51.100.20 51735 typ relay raddr 198.51.100.10 rport 33310";
+
+function makeAnswer(lines, eol = "\r\n") {
+  return lines.join(eol) + eol;
+}
+
+const ANSWER_HEAD = ["v=0", "a=group:BUNDLE 0 1", "m=audio 51735 UDP/TLS/RTP/SAVPF 8", "a=mid:0"];
+const ANSWER_TAIL = ["a=end-of-candidates", "a=setup:active"];
+
+// Cross-realm objects from the vm context fail deepStrictEqual on prototype.
+function runFilter(sdp) {
+  return JSON.parse(JSON.stringify(loadPage().context.filterAnswerToRelayOnly(sdp)));
+}
+
+const NOTHING_REMOVED = { host: 0, srflx: 0, prflx: 0, other: 0 };
+
+function assertUnmodified(sdp, reason, malformed = 0) {
+  assert.deepEqual(runFilter(sdp), { sdp, removed: NOTHING_REMOVED, kept: 0, malformed, applied: false, reason });
+}
+
+function relayOnlyFilterKeepsOnlyRelayAndPreservesOtherLines() {
+  const answer = makeAnswer([...ANSWER_HEAD, SRFLX_LINE_1, DOOR_HOST_LINE, RELAY_LINE, SRFLX_LINE_2, ...ANSWER_TAIL]);
+  assert.deepEqual(runFilter(answer), {
+    sdp: makeAnswer([...ANSWER_HEAD, RELAY_LINE, ...ANSWER_TAIL]),
+    removed: { host: 1, srflx: 2, prflx: 0, other: 0 },
+    kept: 1,
+    malformed: 0,
+    applied: true,
+    reason: "",
+  });
+}
+
+function relayOnlyFilterLeavesAnswerWithoutRelayOrCandidatesUnmodified() {
+  assertUnmodified(makeAnswer([...ANSWER_HEAD, SRFLX_LINE_1, DOOR_HOST_LINE, ...ANSWER_TAIL]), "no relay candidate");
+  assertUnmodified(makeAnswer([...ANSWER_HEAD, ...ANSWER_TAIL]), "no candidate lines");
+}
+
+function relayOnlyFilterDecidesByTypeNotFamilyOrTransport() {
+  const ipv6Host = "a=candidate:H6 1 UDP 2130706431 2001:db8::10 33310 typ host";
+  const tcpHost = "a=candidate:T1 1 TCP 1015021823 192.0.2.10 9 typ host tcptype active";
+  const prflx = "a=candidate:P1 1 udp 1 192.0.2.11 40000 typ prflx";
+  const unknown = "a=candidate:U1 1 udp 1 192.0.2.12 40000 typ bogus";
+  const tcpRelay = "a=candidate:T2 1 tcp 1 198.51.100.20 443 typ relay tcptype passive";
+  const result = runFilter(makeAnswer([ipv6Host, tcpHost, prflx, unknown, RELAY_LINE, tcpRelay]));
+  assert.equal(result.sdp, makeAnswer([RELAY_LINE, tcpRelay]));
+  assert.deepEqual(result.removed, { host: 2, srflx: 0, prflx: 1, other: 1 });
+  assert.equal(result.kept, 2);
+}
+
+function relayOnlyFilterPreservesLineEndings() {
+  for (const eol of ["\r\n", "\n"]) {
+    const result = runFilter(makeAnswer([...ANSWER_HEAD, DOOR_HOST_LINE, RELAY_LINE, ...ANSWER_TAIL], eol));
+    assert.equal(result.sdp, makeAnswer([...ANSWER_HEAD, RELAY_LINE, ...ANSWER_TAIL], eol));
+  }
+}
+
+function relayOnlyFilterLeavesMalformedLinesAndDoesNotCountThemAsRelay() {
+  const malformedLines = [
+    "a=candidate:bad typ relay",
+    "a=candidate:1 1 udp 1 192.0.2.10 typ relay raddr 198.51.100.10 rport 33310",
+    "a=candidate:1 1 udp 1 not-an-ip 99999 typ relay",
+    "a=candidate:1 1 udp 1 not-an-ip 40000 typ relay",
+    "a=candidate:1 1 udp 1 192.0.2.10 99999 typ relay",
+    "a=candidate:1 1 udp 1 192.0.2.10 0 typ relay",
+    "a=candidate:1 1 sctp 1 192.0.2.10 40000 typ relay",
+    "a=candidate:bad 1 udp 1 192.0.2.10 40000 relay",
+    "a=candidate:bad 1 udp 1 192.0.2.10 40000 typ",
+  ];
+  for (const bad of malformedLines) {
+    assertUnmodified(
+      makeAnswer([...ANSWER_HEAD, bad, DOOR_HOST_LINE, SRFLX_LINE_1, ...ANSWER_TAIL]), "no relay candidate", 1
+    );
+  }
+  const result = runFilter(makeAnswer([...malformedLines, DOOR_HOST_LINE, RELAY_LINE, SRFLX_LINE_1]));
+  assert.equal(result.sdp, makeAnswer([...malformedLines, RELAY_LINE]));
+  assert.deepEqual(result.removed, { host: 1, srflx: 1, prflx: 0, other: 0 });
+  assert.equal(result.malformed, malformedLines.length);
+  assert.equal(result.kept, 1);
+  assert.equal(result.applied, true);
+}
+
+function relayOnlyFilterAcceptsUppercaseTypMdnsAndExtensions() {
+  const upperRelay = "a=candidate:R2 1 UDP 16777215 2001:db8::20 51735 TYP RELAY";
+  const mdnsHost = "a=candidate:M1 1 udp 2122260223 1f2e3d4c-aaaa-bbbb-cccc-0123456789ab.local 40000 typ host";
+  const passiveHost = "a=candidate:T3 1 tcp 1015021823 192.0.2.10 40001 typ host tcptype passive";
+  const result = runFilter(makeAnswer([...ANSWER_HEAD, mdnsHost, upperRelay, passiveHost, RELAY_LINE]));
+  assert.equal(result.sdp, makeAnswer([...ANSWER_HEAD, upperRelay, RELAY_LINE]));
+  assert.deepEqual(result.removed, { host: 2, srflx: 0, prflx: 0, other: 0 });
+  assert.equal(result.kept, 2);
+  assert.equal(result.malformed, 0);
+}
+
+async function selectedPairLineReportsVideoInboundCounters() {
+  const { context } = loadPage();
+  let poll;
+  context.setInterval = (callback) => { poll = callback; return 1; };
+  const reports = new Map([
+    ["T", { type: "transport", selectedCandidatePairId: "P" }],
+    ["P", { type: "candidate-pair", localCandidateId: "L", remoteCandidateId: "R", state: "succeeded", bytesReceived: 7 }],
+    ["L", { type: "local-candidate", candidateType: "srflx", address: "198.51.100.10" }],
+    ["R", { type: "remote-candidate", candidateType: "relay", address: "198.51.100.20" }],
+    ["A", { type: "inbound-rtp", kind: "audio", packetsReceived: 999 }],
+  ]);
+  context.startSelectedPairPolling({ getStats: async () => reports });
+  const lastLine = () => context.__diag.filter((line) => line.includes("selected pair: ")).pop();
+
+  await poll();
+  assert.ok(lastLine().endsWith("state=succeeded bytesReceived=7 videoPackets=0 framesDecoded=0"));
+
+  reports.set("V", { type: "inbound-rtp", kind: "video", packetsReceived: 42, framesDecoded: 5 });
+  await poll();
+  assert.ok(lastLine().endsWith("state=succeeded bytesReceived=7 videoPackets=42 framesDecoded=5"));
+}
+
+function relayOnlyFilterCoversEveryMSection() {
+  const video = ["m=video 51735 UDP/TLS/RTP/SAVPF 96", "a=mid:1"];
+  const result = runFilter(makeAnswer(
+    [...ANSWER_HEAD, DOOR_HOST_LINE, RELAY_LINE, ...video, SRFLX_LINE_1, RELAY_LINE, DOOR_HOST_LINE]
+  ));
+  assert.equal(result.sdp, makeAnswer([...ANSWER_HEAD, RELAY_LINE, ...video, RELAY_LINE]));
+  assert.deepEqual(result.removed, { host: 2, srflx: 1, prflx: 0, other: 0 });
+  assert.equal(result.kept, 2);
+}
+
+async function applyAnswerSetsFilteredSdpAndEmitsDiag() {
+  const { context } = loadPage();
+  FakePeerConnection.initialGatheringState = "complete";
+  const result = context.startNegotiation();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+  await result;
+  const pc = FakePeerConnection.instances[0];
+
+  await context.applyAnswer(makeAnswer(
+    [...ANSWER_HEAD, SRFLX_LINE_1, SRFLX_LINE_2, DOOR_HOST_LINE, RELAY_LINE, ...ANSWER_TAIL]
+  ));
+  assert.equal(pc.remoteDescription.type, "answer");
+  assert.equal(pc.remoteDescription.sdp, makeAnswer([...ANSWER_HEAD, RELAY_LINE, ...ANSWER_TAIL]));
+  // The pre-filter candidate summary still lists all four.
+  const summary = context.__diag.find((line) => line.includes("remote answer candidates: "));
+  assert.equal(JSON.parse(summary.split("remote answer candidates: ")[1]).length, 4);
+  assert.ok(context.__diag.some((line) => line.endsWith(
+    "answer filter: relay-only applied, removed host=1 srflx=2 prflx=0 other=0, kept relay=1, malformed left=0"
+  )));
+
+  const noRelay = makeAnswer([...ANSWER_HEAD, DOOR_HOST_LINE]);
+  await context.applyAnswer(noRelay);
+  assert.equal(pc.remoteDescription.sdp, noRelay);
+  assert.ok(context.__diag.some((line) => line.endsWith(
+    "answer filter: not applied (no relay candidate), answer used unmodified"
+  )));
+}
+
 // A test awaiting a promise that never settles would otherwise let node exit 0
 // silently; fail loudly instead.
 let completed = false;
@@ -772,6 +928,15 @@ process.on("exit", () => {
   await viewModeTransceiverOrderUnchangedAudioRecvonlyVideoRecvonlyDatachannel();
   await micRejectionFailsBeforeOfferWithMicPrefixedError();
   await answerAudioDiagParsesSendrecvPcmaFromCaptureSample();
+  relayOnlyFilterKeepsOnlyRelayAndPreservesOtherLines();
+  relayOnlyFilterLeavesAnswerWithoutRelayOrCandidatesUnmodified();
+  relayOnlyFilterDecidesByTypeNotFamilyOrTransport();
+  relayOnlyFilterPreservesLineEndings();
+  relayOnlyFilterLeavesMalformedLinesAndDoesNotCountThemAsRelay();
+  relayOnlyFilterCoversEveryMSection();
+  relayOnlyFilterAcceptsUppercaseTypMdnsAndExtensions();
+  await selectedPairLineReportsVideoInboundCounters();
+  await applyAnswerSetsFilteredSdpAndEmitsDiag();
   completed = true;
   console.log("door-video negotiation tests passed");
 })().catch((error) => {
