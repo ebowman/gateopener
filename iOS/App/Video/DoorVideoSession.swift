@@ -243,7 +243,7 @@ public final class DoorVideoSession: NSObject {
                 // session that never had its offer accepted must NOT record
                 // an end.
                 if DoorVideoSessionRegistry.shouldRecordEnd(offerAccepted: offerAccepted) {
-                    registry.recordSessionEnded()
+                    registry.recordSessionEnded(reason: endReason)
                 }
 
                 // Bead gateopener-1pm.4: restores a `.call` session's
@@ -331,6 +331,22 @@ public final class DoorVideoSession: NSObject {
         token != generation
     }
 
+    /// `true` once `door-video.html` has finished loading for the current
+    /// attempt, i.e. the page may own an `RTCPeerConnection` that `stop()`
+    /// must close before blanking it.
+    private var pageLoaded = false
+
+    /// Longest `stop()` waits for the page's close before blanking anyway.
+    private static let pageCloseTimeout: Duration = .milliseconds(500)
+
+    /// The close `stop()` runs in the page: `teardownJS` plus
+    /// `markClosing()`, as one plain (non-async-function) script.
+    private static let pageCloseJS = """
+        if (window.markClosing) { window.markClosing(); }
+        if (window.hangUp) { window.hangUp(); } else if (window.closeSession) { window.closeSession(); }
+        null;
+        """
+
     /// Set to `true` the instant an `rtc/offer` PUT is accepted (HTTP 200)
     /// by the door. Consulted at every terminal transition (`.ended`,
     /// `.failed`, `stop()`) via `DoorVideoSessionRegistry.
@@ -340,6 +356,11 @@ public final class DoorVideoSession: NSObject {
     /// window for the NEXT attempt. Mirrors macOS's `DoorVideoSession.
     /// offerAccepted` exactly.
     private var offerAccepted = false
+
+    /// Bead gateopener-1pm.8: how this attempt ended, as reported to
+    /// `registry`. Only `stop()` on a not-yet-ended/failed session changes it
+    /// to `.closedByClient`; every other path leaves the conservative default.
+    private var endReason: DoorVideoSessionEndReason = .endedByDoorOrFailure
 
     /// Bead gateopener-1pm.4: which mode THIS session attempt is running as
     /// — `.view` (the default) or `.call`. Set at the top of `start(mode:)`
@@ -603,6 +624,7 @@ public final class DoorVideoSession: NSObject {
         let attempt = generation
         terminatedByUser = false
         didActivateCallAudio = false
+        pageLoaded = false
         lastFrameAt = nil
         livenessTask?.cancel()
         livenessTask = nil
@@ -613,6 +635,7 @@ public final class DoorVideoSession: NSObject {
         // busy-cooldown for an attempt that never actually occupied the
         // door's one session slot.
         offerAccepted = false
+        endReason = .endedByDoorOrFailure
 
         #if DEBUG
         // Bead gateopener-1pm.5: an EXPLICIT `.call` argument (as opposed to
@@ -736,6 +759,7 @@ public final class DoorVideoSession: NSObject {
         }
 
         guard isCurrent(attempt) else { return }
+        pageLoaded = true
 
         // Diagnostics only (bead gateopener-672.27): log the array exactly
         // as it is about to be injected into the page, whatever upstream
@@ -796,31 +820,7 @@ public final class DoorVideoSession: NSObject {
         // above — no offer PUT may be sent in that case.
         guard isCurrent(attempt) else { return }
 
-        let answerSDP: String
-        do {
-            answerSDP = try await putOfferWithRetry(endpointId: endpointId, token: token, sdp: offerSDP, attempt: attempt)
-        } catch let DoorVideoSessionError.offer(outcome) {
-            guard !isSuperseded(attempt) else { return }
-            Self.logger.error("rtc/offer failed: \(String(describing: outcome), privacy: .public)")
-            // Bead gateopener-41m.19 STEP 3: a 404/410 means the door/cloud
-            // no longer recognizes this endpoint id at all -- clear the
-            // cache so the NEXT session rediscovers rather than repeatedly
-            // retrying a dead id. Deliberately NOT done for `.doorBusy`
-            // (500, a normal transient condition), `.timedOut`, or
-            // `.network` -- see `shouldInvalidateCachedCamera(forHTTPStatus:)`'s
-            // doc comment.
-            if case .serverError(let status) = outcome, Self.shouldInvalidateCachedCamera(forHTTPStatus: status) {
-                appSettings.cachedCameraEndpointId = nil
-            }
-            let message = DoorVideoBusyPolicy.failureMessage(for: outcome)
-            hangUpPageIfNeeded()
-            state = .failed(message)
-            return
-        } catch {
-            guard !isSuperseded(attempt) else { return }
-            Self.logger.error("rtc/offer failed after retry: \(String(describing: error), privacy: .public)")
-            hangUpPageIfNeeded()
-            state = .failed("Could not reach door camera")
+        guard let answerSDP = await exchangeOffer(endpointId: endpointId, token: token, sdp: offerSDP, attempt: attempt) else {
             return
         }
 
@@ -856,6 +856,42 @@ public final class DoorVideoSession: NSObject {
         startLivenessWatchdog(attempt: attempt)
     }
 
+    /// `start()`'s offer step: the answer SDP, or `nil` if `start()` must give
+    /// up (with `state` already set where appropriate). `internal` so tests can
+    /// drive it with a stubbed `urlSession`.
+    func exchangeOffer(endpointId: String, token: String, sdp offerSDP: String, attempt: UInt64) async -> String? {
+        do {
+            return try await putOfferWithRetry(endpointId: endpointId, token: token, sdp: offerSDP, attempt: attempt)
+        } catch is CancellationError {
+            // Stopped or superseded around the short-cooldown fallback: the
+            // session already reached its terminal state, so touch nothing.
+            return nil
+        } catch let DoorVideoSessionError.offer(outcome) {
+            guard !isSuperseded(attempt) else { return nil }
+            Self.logger.error("rtc/offer failed: \(String(describing: outcome), privacy: .public)")
+            // Bead gateopener-41m.19 STEP 3: a 404/410 means the door/cloud
+            // no longer recognizes this endpoint id at all -- clear the
+            // cache so the NEXT session rediscovers rather than repeatedly
+            // retrying a dead id. Deliberately NOT done for `.doorBusy`
+            // (500, a normal transient condition), `.timedOut`, or
+            // `.network` -- see `shouldInvalidateCachedCamera(forHTTPStatus:)`'s
+            // doc comment.
+            if case .serverError(let status) = outcome, Self.shouldInvalidateCachedCamera(forHTTPStatus: status) {
+                appSettings.cachedCameraEndpointId = nil
+            }
+            let message = DoorVideoBusyPolicy.failureMessage(for: outcome)
+            hangUpPageIfNeeded()
+            state = .failed(message)
+            return nil
+        } catch {
+            guard !isSuperseded(attempt) else { return nil }
+            Self.logger.error("rtc/offer failed after retry: \(String(describing: error), privacy: .public)")
+            hangUpPageIfNeeded()
+            state = .failed("Could not reach door camera")
+            return nil
+        }
+    }
+
     // MARK: - stop()
 
     /// Tears down the peer connection and blanks the page so no session or
@@ -869,6 +905,12 @@ public final class DoorVideoSession: NSObject {
         // (user)" diagnostic line reflects THIS call as the cause — see
         // that `case`'s doc comment.
         terminatedByUser = true
+        switch state {
+        case .idle, .connecting, .streaming:
+            endReason = .closedByClient
+        case .ended, .failed:
+            break
+        }
         cooldownUntil = nil
 
         diagnostics.append("[\(Self.diagTimestamp())] terminal reason: stopped")
@@ -880,30 +922,17 @@ public final class DoorVideoSession: NSObject {
         pageLoadContinuation?.resume()
         pageLoadContinuation = nil
 
-        // Fire-and-forget: best-effort teardown of the RTCPeerConnection
-        // inside the page, plus blanking the <video> element. Errors here
-        // are logged, never surfaced (the session is ending regardless).
-        Task { [weak webView] in
-            guard let webView else { return }
-            // markClosing() first (bead gateopener-672.30) so the page's
-            // "pause" event listener (see door-video.html) recognizes the
-            // pause closeSession() is about to cause as deliberate teardown
-            // and does NOT retry play() against a peer connection that is
-            // being closed right underneath it.
-            _ = try? await webView.callAsyncJavaScript(
-                "if (window.markClosing) { window.markClosing(); }",
-                contentWorld: .page
-            )
-            // Bead gateopener-1pm.4: prefers `window.hangUp()` (stops the
-            // mic track, then does everything `closeSession()` does) so a
-            // `.call` session's recording indicator clears here too — see
-            // `Self.teardownJS`'s doc comment.
-            _ = try? await webView.callAsyncJavaScript(Self.teardownJS, contentWorld: .page)
+        // Close the page's peer connection, then blank it (see
+        // `closePageThenBlank`). With no loaded page there is nothing to
+        // close, so blank at once.
+        webView.navigationDelegate = nil
+        if pageLoaded {
+            pageLoaded = false
+            closePageThenBlank()
+        } else {
+            Self.blank(webView)
         }
 
-        webView.stopLoading()
-        webView.navigationDelegate = nil
-        webView.loadHTMLString("", baseURL: nil)
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "frame")
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "diag")
 
@@ -913,6 +942,55 @@ public final class DoorVideoSession: NSObject {
             return
         }
         state = .ended
+    }
+
+    /// Starts the page's close synchronously, then blanks the page when that
+    /// call completes or after `pageCloseTimeout`, whichever is first, once.
+    /// Both closures hold `webView` strongly, so it outlives this session if
+    /// need be; `self` is weak. A `start()` since `stop()` owns the web view,
+    /// so the blank is then skipped.
+    private func closePageThenBlank() {
+        let webView = self.webView
+        let diagnostics = self.diagnostics
+        let stoppedGeneration = generation
+        var finished = false
+        let finish: @MainActor (String) -> Void = { [weak self] outcome in
+            guard !finished else { return }
+            finished = true
+            Self.logPageClose(outcome, to: diagnostics)
+            if let self, self.generation != stoppedGeneration { return }
+            Self.blank(webView)
+        }
+
+        webView.evaluateJavaScript(Self.pageCloseJS) { _, _ in
+            finish("page close: done")
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: Self.pageCloseTimeout)
+            finish("page close: timed out after 500ms")
+        }
+    }
+
+    private static func blank(_ webView: WKWebView) {
+        webView.stopLoading()
+        webView.loadHTMLString("", baseURL: nil)
+    }
+
+    /// Appends the late "page close" line and re-persists. If a newer session
+    /// has persisted since, only this session's history block is updated, so
+    /// its "last session" log is not overwritten.
+    private static func logPageClose(_ outcome: String, to diagnostics: VideoDiagnostics) {
+        let defaults = SharedContainer.sharedDefaults() ?? .standard
+        let isStillLast = VideoDiagnostics.loadLast(from: defaults) == diagnostics.text
+        diagnostics.append("[\(diagTimestamp())] \(outcome)")
+        if isStillLast {
+            diagnostics.persist(to: defaults)
+        } else {
+            VideoDiagnostics.appendToHistory(
+                id: diagnostics.id, startedAt: diagnostics.startedAt,
+                sessionLog: diagnostics.text, to: defaults
+            )
+        }
     }
 
     // MARK: - Call-mode page bridging (bead gateopener-1pm.5)
@@ -1159,11 +1237,19 @@ public final class DoorVideoSession: NSObject {
         let cooldown = registry.waitBeforeOffer()
         guard cooldown > .zero else { return }
 
-        let deadline = Date().addingTimeInterval(
-            Double(cooldown.components.seconds) + Double(cooldown.components.attoseconds) / 1e18
-        )
-        cooldownUntil = deadline
-        diagnostics.append("[\(Self.diagTimestamp())] door-busy cooldown wait: \(deadline.timeIntervalSinceNow)s")
+        let seconds = Self.seconds(cooldown)
+        diagnostics.append("[\(Self.diagTimestamp())] door-busy cooldown wait: \(seconds)s (\(registry.lastSessionEndReason.diagLabel))")
+        await sleepShowingCooldown(cooldown, attempt: attempt)
+    }
+
+    private static func seconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
+    }
+
+    /// Publishes `cooldownUntil` (the UI countdown) for the length of one
+    /// sleep via `cooldownSleep`.
+    private func sleepShowingCooldown(_ cooldown: Duration, attempt: UInt64) async {
+        cooldownUntil = Date().addingTimeInterval(Self.seconds(cooldown))
         // Only clear if no newer start() has begun: a superseded attempt
         // resuming here must not wipe the NEW attempt's cooldownUntil.
         defer { if attempt == generation { cooldownUntil = nil } }
@@ -1590,7 +1676,7 @@ public final class DoorVideoSession: NSObject {
     /// - Parameter reason: A short, human-readable terminal reason (e.g.
     ///   "stall after 6.0s" or "hard timeout after 35.0s") appended to
     ///   `diagnostics` and persisted before `state` transitions to `.ended`.
-    private func endDueToLiveness(reason: String) {
+    func endDueToLiveness(reason: String) {
         guard performLivenessTeardown(reason: reason) else { return }
         state = .ended
     }
@@ -1601,7 +1687,7 @@ public final class DoorVideoSession: NSObject {
     /// but transitions to `.failed("No video from door camera")` instead of
     /// `.ended` — unlike a stall or the hard timeout, a session that never
     /// received a single frame is an error, not a normal end of stream.
-    private func endDueToNoFirstFrame() {
+    func endDueToNoFirstFrame() {
         guard performLivenessTeardown(reason: "no first frame after \(firstFrameTimeout)s") else { return }
         state = .failed("No video from door camera")
     }
@@ -1739,11 +1825,19 @@ public final class DoorVideoSession: NSObject {
     /// via `DoorVideoSessionRegistry.shouldRecordEnd(offerAccepted:)`)
     /// before returning the answer SDP.
     ///
+    /// Bead gateopener-1pm.8: a `.doorBusy` answer to an offer sent after the
+    /// short (client-close) cooldown is not thrown; instead this waits out
+    /// the full cooldown and sends ONE more PUT (no further retries). A
+    /// `stop()` or newer `start()` during that wait or PUT throws
+    /// `CancellationError`.
+    ///
     /// Every `await` in this func is followed by a `hasStopped` check before
     /// any further diagnostics/registry side effect, so a `stop()` racing an
     /// in-flight PUT or the retry's sleep cannot record a diag line or
     /// registry mutation after the session has been torn down.
-    private func putOfferWithRetry(endpointId: String, token: String, sdp: String, attempt generationToken: UInt64) async throws -> String {
+    ///
+    /// `internal` so tests can drive it with a stubbed `urlSession`.
+    func putOfferWithRetry(endpointId: String, token: String, sdp: String, attempt generationToken: UInt64) async throws -> String {
         let maxAttempts = 2 // one attempt + at most one .network retry
 
         for attempt in 1...maxAttempts {
@@ -1751,6 +1845,7 @@ public final class DoorVideoSession: NSObject {
 
             let sessionId = UUID().uuidString.lowercased()
             let attemptStart = Date()
+            let fullCooldownDeadline = registry.fullCooldownDeadlineIfShort(now: attemptStart)
             let (outcome, answer) = await putOfferOnce(endpointId: endpointId, token: token, sdp: sdp, sessionId: sessionId)
             let latencyMs = Int(Date().timeIntervalSince(attemptStart) * 1000)
 
@@ -1767,19 +1862,19 @@ public final class DoorVideoSession: NSObject {
             let retryable = DoorVideoBusyPolicy.shouldRetry(outcome)
             Self.logger.notice("rtc/offer attempt \(attempt, privacy: .public)/\(maxAttempts, privacy: .public) failed: \(String(describing: outcome), privacy: .public), retryable=\(retryable, privacy: .public)")
 
-            let diagLabel = DoorVideoBusyPolicy.diagLabel(for: outcome)
-            let statusDescription: String
-            switch outcome {
-            case .doorBusy:
-                statusDescription = "500 \(diagLabel)"
-            case .serverError(let status):
-                statusDescription = "\(status) \(diagLabel)"
-            case .unauthorized, .timedOut, .network, .accepted, .noReflexiveCandidate:
-                statusDescription = diagLabel
-            }
+            let statusDescription = Self.statusDescription(for: outcome)
             diagnostics.append("[\(Self.diagTimestamp())] rtc/offer attempt \(attempt)/\(maxAttempts) status=\(statusDescription) latencyMs=\(latencyMs) retryable=\(retryable)")
 
             guard isCurrent(generationToken) else { throw DoorVideoSessionError.offer(outcome) }
+
+            if let wait = registry.retryWaitIfShortCooldownRefused(outcome: outcome, fullCooldownDeadline: fullCooldownDeadline) {
+                let line = VideoDiagnosticsStage.shortCooldownRefused(seconds: Self.seconds(wait))
+                Self.logger.notice("\(line, privacy: .public)")
+                diagnostics.append("[\(Self.diagTimestamp())] \(line)")
+                await sleepShowingCooldown(wait, attempt: generationToken)
+                guard isCurrent(generationToken) else { throw CancellationError() }
+                return try await putOfferAfterFullCooldown(endpointId: endpointId, token: token, sdp: sdp, attempt: generationToken)
+            }
 
             guard retryable, attempt < maxAttempts else {
                 throw DoorVideoSessionError.offer(outcome)
@@ -1791,6 +1886,37 @@ public final class DoorVideoSession: NSObject {
         // Unreachable: the loop above always either returns or throws on
         // its final iteration.
         throw DoorVideoSessionError.offer(.network)
+    }
+
+    /// The single PUT that follows a refused short cooldown.
+    private func putOfferAfterFullCooldown(endpointId: String, token: String, sdp: String, attempt generationToken: UInt64) async throws -> String {
+        let attemptStart = Date()
+        let (outcome, answer) = await putOfferOnce(endpointId: endpointId, token: token, sdp: sdp, sessionId: UUID().uuidString.lowercased())
+        let latencyMs = Int(Date().timeIntervalSince(attemptStart) * 1000)
+
+        guard isCurrent(generationToken) else { throw CancellationError() }
+
+        let status = outcome == .accepted ? "200" : Self.statusDescription(for: outcome)
+        diagnostics.append("[\(Self.diagTimestamp())] rtc/offer attempt after full cooldown status=\(status) latencyMs=\(latencyMs)")
+        guard outcome == .accepted, let answer else {
+            throw DoorVideoSessionError.offer(outcome)
+        }
+        offerAccepted = true
+        registry.recordSessionAccepted(at: Date())
+        return answer
+    }
+
+    private static func statusDescription(for outcome: DoorVideoBusyPolicy.OfferOutcome) -> String {
+        let diagLabel = DoorVideoBusyPolicy.diagLabel(for: outcome)
+        switch outcome {
+        case .doorBusy:
+            return "500 \(diagLabel)"
+        case .serverError(let status):
+            return "\(status) \(diagLabel)"
+        case .unauthorized, .timedOut, .network, .accepted, .noReflexiveCandidate:
+            // `.noReflexiveCandidate`'s label already carries the "500".
+            return diagLabel
+        }
     }
 
     // MARK: - Diagnostics (bead gateopener-672.27)
@@ -1993,6 +2119,22 @@ extension DoorVideoSession {
     /// extension, so it never ships in a release build.
     func forceStateForTesting(_ newState: State) {
         state = newState
+    }
+
+    /// TEST-ONLY: loads `html` as if it were `door-video.html`, so a test can
+    /// exercise `stop()`'s page close without network or a real peer.
+    func loadPageForTesting(_ html: String) async throws {
+        webView.loadHTMLString(html, baseURL: nil)
+        for _ in 0..<200 {
+            try await Task.sleep(for: .milliseconds(25))
+            if let ready = try? await webView.callAsyncJavaScript(
+                "return window.__ready === true;", contentWorld: .page
+            ) as? Bool, ready {
+                pageLoaded = true
+                return
+            }
+        }
+        throw DoorVideoSessionError.negotiationFailed
     }
 
     /// Runs the canned timeline installed by `debugStub`. Never touches

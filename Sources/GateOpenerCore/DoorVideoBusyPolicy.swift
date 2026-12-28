@@ -1,11 +1,30 @@
 import Foundation
 
+/// How the previous door-video session ended (bead gateopener-1pm.8), which
+/// decides how long the next `rtc/offer` waits.
+public enum DoorVideoSessionEndReason: Sendable, Equatable {
+    /// The app or user closed a session that was still connecting or
+    /// streaming.
+    case closedByClient
+    /// Door timeout/stall/liveness end, any failure, or unknown. The default
+    /// for any call site that cannot tell.
+    case endedByDoorOrFailure
+
+    /// Short tag for the cooldown diagnostic line.
+    public var diagLabel: String {
+        switch self {
+        case .closedByClient: return "client close"
+        case .endedByDoorOrFailure: return "door end"
+        }
+    }
+}
+
 /// Pure policy for the Comelit door's "one `rtc/offer` session at a time"
 /// behaviour, confirmed empirically in memory
 /// `comelit-rtc-offer-500-means-door-busy`: after a session's media stops,
 /// the door answers `rtc/offer` with HTTP 500 for roughly 10-15s before it
 /// will accept a new session. This type has no notion of *which* session
-/// last ran or *why* it ended -- see `DoorVideoSessionRegistry` for the
+/// last ran; the caller says *why* it ended. See `DoorVideoSessionRegistry` for the
 /// stateful wrapper that tracks that and calls into this policy.
 public enum DoorVideoBusyPolicy {
     /// The door's observed busy window after a session's media stops.
@@ -16,24 +35,65 @@ public enum DoorVideoBusyPolicy {
     /// door's lower edge and re-triggering another 500.
     public static let cooldown: Duration = .seconds(15)
 
+    /// The wait after the client itself closed a live session (bead
+    /// gateopener-1pm.8). Taken from the official app re-offering about 2s
+    /// after closing a view; not measured with this client, so a refusal
+    /// falls back to `cooldown` (see `retryWaitAfterRefusal`).
+    public static let clientCloseCooldown: Duration = .seconds(3)
+
     /// How long a caller should wait before issuing a new `rtc/offer`, given
-    /// when the previous session ended.
+    /// when and how the previous session ended.
     ///
-    /// - `lastSessionEnded == nil` (no prior session in this process):
-    ///   `.zero` -- nothing to wait out.
-    /// - `now - lastSessionEnded >= cooldown`: `.zero` -- the busy window has
-    ///   already elapsed.
-    /// - Otherwise: the remaining time until `cooldown` has elapsed, i.e.
-    ///   `cooldown - (now - lastSessionEnded)`.
-    public static func waitBeforeOffer(lastSessionEnded: Date?, now: Date) -> Duration {
+    /// The applicable window is `clientCloseCooldown` for `.closedByClient`
+    /// (unless `shortCooldownRefused`), else `cooldown`. Returns `.zero` if
+    /// there was no prior session or the window has elapsed, else the
+    /// remainder of the window.
+    public static func waitBeforeOffer(
+        lastSessionEnded: Date?,
+        reason: DoorVideoSessionEndReason = .endedByDoorOrFailure,
+        shortCooldownRefused: Bool = false,
+        now: Date
+    ) -> Duration {
         guard let lastSessionEnded else {
             return .zero
         }
+        let window = reason == .closedByClient && !shortCooldownRefused ? clientCloseCooldown : cooldown
         let elapsed: Duration = .seconds(now.timeIntervalSince(lastSessionEnded))
-        guard elapsed < cooldown else {
+        guard elapsed < window else {
             return .zero
         }
-        return cooldown - elapsed
+        return window - elapsed
+    }
+
+    /// For an offer about to be sent at `now`: if it relies on the short
+    /// cooldown (i.e. the full `cooldown` would still be running), the
+    /// instant the full cooldown elapses; otherwise `nil`.
+    public static func fullCooldownDeadlineIfShort(
+        lastSessionEnded: Date?,
+        reason: DoorVideoSessionEndReason,
+        shortCooldownRefused: Bool,
+        now: Date
+    ) -> Date? {
+        guard let lastSessionEnded, reason == .closedByClient, !shortCooldownRefused else {
+            return nil
+        }
+        let deadline = lastSessionEnded.addingTimeInterval(TimeInterval(cooldown.components.seconds))
+        return now < deadline ? deadline : nil
+    }
+
+    /// Whether a failed offer earns the one short-cooldown fallback retry, and
+    /// how long to wait first. `fullCooldownDeadline` is what
+    /// `fullCooldownDeadlineIfShort` returned when that offer was sent.
+    /// `nil` means no fallback; only `.doorBusy` qualifies.
+    public static func retryWaitAfterRefusal(
+        outcome: OfferOutcome,
+        fullCooldownDeadline: Date?,
+        now: Date
+    ) -> Duration? {
+        guard outcome == .doorBusy, let fullCooldownDeadline else {
+            return nil
+        }
+        return .seconds(max(0, fullCooldownDeadline.timeIntervalSince(now)))
     }
 
     /// Outcome of a single `PUT rtc/offer` attempt, classified from the HTTP

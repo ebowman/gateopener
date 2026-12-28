@@ -312,6 +312,208 @@ struct DoorVideoSessionBusyPolicyTests {
         }
     }
 
+    // MARK: - Short-cooldown fallback wiring (bead gateopener-1pm.8)
+
+    private func makeOfferSession(
+        registry: DoorVideoSessionRegistry,
+        sleeps: LockedDurationRecorder
+    ) -> DoorVideoSession {
+        makeOfferSession(registry: registry, cooldownSleep: { sleeps.record($0) })
+    }
+
+    private func makeOfferSession(
+        registry: DoorVideoSessionRegistry,
+        cooldownSleep: @escaping (Duration) async throws -> Void
+    ) -> DoorVideoSession {
+        let (defaults, _) = makeInMemoryDefaults()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OfferStubProtocol.self]
+        return DoorVideoSession(
+            tokenManager: TokenManager(api: ComelitAPI(), credentialStore: InMemoryCredentialStore()),
+            gateClient: FakeGateOpening(),
+            appSettings: AppSettings(defaults: defaults),
+            urlSession: URLSession(configuration: configuration),
+            registry: registry,
+            cooldownSleep: cooldownSleep
+        )
+    }
+
+    /// 500 then 200 after a client close: one wait, then the retry succeeds.
+    @Test func refusedShortCooldownWaitsAndRetriesOnce() async throws {
+        let token = UUID().uuidString
+        OfferStubProtocol.script(token: token, statuses: [500, 200])
+        let registry = DoorVideoSessionRegistry()
+        registry.recordSessionEnded(reason: .closedByClient, at: Date(timeIntervalSinceNow: -3))
+        let sleeps = LockedDurationRecorder()
+        let session = makeOfferSession(registry: registry, sleeps: sleeps)
+
+        let answer = try await session.putOfferWithRetry(endpointId: "e", token: token, sdp: "v=0", attempt: 0)
+
+        #expect(answer == "sdp-answer")
+        #expect(sleeps.count == 1)
+        #expect(registry.shortCooldownRefused)
+        #expect(OfferStubProtocol.remaining(token: token) == 0)
+    }
+
+    /// Two refusals: fails as door busy, with no third PUT.
+    @Test func secondRefusalFailsAsDoorBusy() async {
+        let token = UUID().uuidString
+        OfferStubProtocol.script(token: token, statuses: [500, 500, 200])
+        let registry = DoorVideoSessionRegistry()
+        registry.recordSessionEnded(reason: .closedByClient, at: Date(timeIntervalSinceNow: -3))
+        let session = makeOfferSession(registry: registry, sleeps: LockedDurationRecorder())
+
+        await #expect(throws: DoorVideoSessionError.offer(.doorBusy)) {
+            try await session.putOfferWithRetry(endpointId: "e", token: token, sdp: "v=0", attempt: 0)
+        }
+        #expect(OfferStubProtocol.remaining(token: token) == 1)
+    }
+
+    /// After a door end, a 500 fails at once, as before.
+    @Test func busyAfterDoorEndIsNotRetried() async {
+        let token = UUID().uuidString
+        OfferStubProtocol.script(token: token, statuses: [500, 200])
+        let registry = DoorVideoSessionRegistry()
+        registry.recordSessionEnded(at: Date(timeIntervalSinceNow: -3))
+        let sleeps = LockedDurationRecorder()
+        let session = makeOfferSession(registry: registry, sleeps: sleeps)
+
+        await #expect(throws: DoorVideoSessionError.offer(.doorBusy)) {
+            try await session.putOfferWithRetry(endpointId: "e", token: token, sdp: "v=0", attempt: 0)
+        }
+        #expect(sleeps.count == 0)
+        #expect(OfferStubProtocol.remaining(token: token) == 1)
+    }
+
+    // MARK: - End-reason classification (bead gateopener-1pm.8)
+
+    /// A session whose offer was accepted, so its end is recorded.
+    private func makeAcceptedSession(registry: DoorVideoSessionRegistry) async throws -> DoorVideoSession {
+        let token = UUID().uuidString
+        OfferStubProtocol.script(token: token, statuses: [200])
+        let session = makeOfferSession(registry: registry, sleeps: LockedDurationRecorder())
+        _ = try await session.putOfferWithRetry(endpointId: "e", token: token, sdp: "v=0", attempt: 0)
+        return session
+    }
+
+    @Test(arguments: [DoorVideoSession.State.connecting, .streaming])
+    func userStopOfLiveSessionRecordsClientClose(live: DoorVideoSession.State) async throws {
+        let registry = DoorVideoSessionRegistry()
+        let session = try await makeAcceptedSession(registry: registry)
+        session.forceStateForTesting(live)
+
+        session.stop()
+
+        #expect(registry.lastSessionEnded != nil)
+        #expect(registry.lastSessionEndReason == .closedByClient)
+    }
+
+    enum DoorSideEnd: CaseIterable {
+        case doorEnded, stalled, hardTimeout, noFirstFrame, failed
+    }
+
+    /// The trailing `stop()` is what an owner does with a finished session;
+    /// it must not reclassify the end.
+    @Test(arguments: DoorSideEnd.allCases)
+    func doorSideEndRecordsDoorEnd(end: DoorSideEnd) async throws {
+        let registry = DoorVideoSessionRegistry()
+        let session = try await makeAcceptedSession(registry: registry)
+        session.forceStateForTesting(.streaming)
+
+        switch end {
+        case .doorEnded: session.forceStateForTesting(.ended)
+        case .stalled: session.endDueToLiveness(reason: "stall after 6.0s")
+        case .hardTimeout: session.endDueToLiveness(reason: "hard timeout after 35.0s")
+        case .noFirstFrame: session.endDueToNoFirstFrame()
+        case .failed: session.forceStateForTesting(.failed("Could not apply video answer"))
+        }
+        session.stop()
+
+        #expect(registry.lastSessionEnded != nil)
+        #expect(registry.lastSessionEndReason == .endedByDoorOrFailure)
+    }
+
+    /// The pinned view's renewal after the door's own timeout.
+    @Test func renewalAfterDoorTimeoutWaitsTheFullCooldown() async throws {
+        let registry = DoorVideoSessionRegistry()
+        let first = try await makeAcceptedSession(registry: registry)
+        first.forceStateForTesting(.streaming)
+        first.endDueToLiveness(reason: "hard timeout after 35.0s")
+        first.stop()
+
+        var waits: [Duration] = []
+        let renewal = makeOfferSession(registry: registry, cooldownSleep: { waits.append($0) })
+        await renewal.waitOutCooldownIfNeeded()
+
+        #expect(waits.count == 1)
+        #expect(waits.allSatisfy { $0 > .seconds(14) && $0 <= .seconds(15) })
+    }
+
+    // MARK: - Stop/supersede around the fallback (bead gateopener-1pm.8)
+
+    enum Interruption: CaseIterable {
+        case stop, stopThenStart
+    }
+
+    @Test(arguments: Interruption.allCases)
+    func interruptedFallbackWaitSendsNoSecondOffer(interruption: Interruption) async {
+        let token = UUID().uuidString
+        OfferStubProtocol.script(token: token, statuses: [500, 200])
+        let registry = DoorVideoSessionRegistry()
+        registry.recordSessionEnded(reason: .closedByClient, at: Date(timeIntervalSinceNow: -3))
+        var session: DoorVideoSession!
+        var waits = 0
+        session = makeOfferSession(registry: registry, cooldownSleep: { _ in
+            waits += 1
+            session.stop()
+            if interruption == .stopThenStart {
+                // Fails at "No camera" (the fake discovers nothing).
+                await session.start()
+            }
+        })
+
+        await #expect(throws: CancellationError.self) {
+            try await session.putOfferWithRetry(endpointId: "e", token: token, sdp: "v=0", attempt: 0)
+        }
+
+        #expect(waits == 1)
+        #expect(OfferStubProtocol.remaining(token: token) == 1)
+    }
+
+    /// Stop during the fallback wait, or during the retry PUT itself: the
+    /// session stays `.ended` and writes no further "last session" log.
+    @Test(arguments: [false, true])
+    func stoppedSessionIsNotFailedAfterTheFallback(duringRetryPut: Bool) async {
+        let token = UUID().uuidString
+        let registry = DoorVideoSessionRegistry()
+        registry.recordSessionEnded(reason: .closedByClient, at: Date(timeIntervalSinceNow: -3))
+        let defaults = SharedContainer.sharedDefaults() ?? .standard
+        var session: DoorVideoSession!
+        let stopAndSupersedeLog: @MainActor () -> Void = {
+            session.stop()
+            let newer = VideoDiagnostics()
+            newer.append("newer session")
+            newer.persist(to: defaults)
+        }
+        session = makeOfferSession(registry: registry, cooldownSleep: { _ in
+            if !duringRetryPut { stopAndSupersedeLog() }
+        })
+        session.forceStateForTesting(.connecting)
+        OfferStubProtocol.script(token: token, statuses: [500, 500]) { remaining in
+            if duringRetryPut && remaining == 0 {
+                DispatchQueue.main.sync { MainActor.assumeIsolated { stopAndSupersedeLog() } }
+            }
+        }
+
+        let answer = await session.exchangeOffer(endpointId: "e", token: token, sdp: "v=0", attempt: 0)
+
+        #expect(answer == nil)
+        #expect(session.state == .ended)
+        #expect(!session.diagnostics.text.contains("Door camera busy"))
+        #expect(VideoDiagnostics.loadLast(from: defaults) != session.diagnostics.text)
+        #expect(OfferStubProtocol.remaining(token: token) == (duringRetryPut ? 0 : 1))
+    }
+
     // MARK: - (c) rtc/offer PUT is bounded at 12s, not URLSession.shared's 60s
 
     /// Bead gateopener-b7n: `DoorVideoSession.makeOfferRequest` (the pure
@@ -353,5 +555,44 @@ private final class LockedDurationRecorder: @unchecked Sendable {
     var count: Int {
         lock.lock(); defer { lock.unlock() }
         return _durations.count
+    }
+}
+
+/// Answers `rtc/offer` PUTs from a per-token status script; nothing leaves the
+/// process.
+private final class OfferStubProtocol: URLProtocol {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var scripts: [String: [Int]] = [:]
+
+    nonisolated(unsafe) private static var hooks: [String: @Sendable (Int) -> Void] = [:]
+
+    /// `onRequest` gets the number of statuses left, before the response.
+    static func script(token: String, statuses: [Int], onRequest: (@Sendable (Int) -> Void)? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        scripts["bearer \(token)"] = statuses
+        hooks["bearer \(token)"] = onRequest
+    }
+
+    static func remaining(token: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return scripts["bearer \(token)"]?.count ?? 0
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        Self.lock.lock()
+        let key = request.value(forHTTPHeaderField: "authorization") ?? ""
+        let status = Self.scripts[key]?.isEmpty == false ? Self.scripts[key]!.removeFirst() : 599
+        let left = Self.scripts[key]?.count ?? 0
+        let hook = Self.hooks[key]
+        Self.lock.unlock()
+        hook?(left)
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"answer":"sdp-answer"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

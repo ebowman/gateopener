@@ -111,8 +111,15 @@ public enum VideoDiagnosticsStage {
     /// post-session busy window (epic gateopener-6s8's design note (a)).
     /// `seconds` is formatted to one decimal place, matching the existing
     /// `terminal(.streaming(afterSeconds:))` precision.
-    public static func cooldownWait(seconds: Double) -> String {
-        "door cooldown: waiting \(String(format: "%.1f", seconds))s"
+    public static func cooldownWait(seconds: Double, reason: DoorVideoSessionEndReason? = nil) -> String {
+        let suffix = reason.map { " (\($0.diagLabel))" } ?? ""
+        return "door cooldown: waiting \(String(format: "%.1f", seconds))s\(suffix)"
+    }
+
+    /// The door refused an offer sent after the short (client-close) cooldown;
+    /// one retry follows once the full cooldown has elapsed.
+    public static func shortCooldownRefused(seconds: Double) -> String {
+        "short cooldown refused by door; waiting \(String(format: "%.1f", seconds))s and retrying once"
     }
 
     /// "offer ready: N candidates" — the non-trickle offer SDP's ICE

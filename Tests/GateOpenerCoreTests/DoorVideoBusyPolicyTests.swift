@@ -254,3 +254,94 @@ struct DoorVideoBusyPolicyTests {
         #expect(registry.waitBeforeOffer(now: Date()) == .zero)
     }
 }
+
+/// Bead gateopener-1pm.8: the cooldown depends on how the previous session
+/// ended, with a one-shot fallback if the door refuses the short one.
+@MainActor
+struct DoorVideoClientCloseCooldownTests {
+    private let t0 = Date(timeIntervalSince1970: 1_000_000)
+
+    private func wait(_ reason: DoorVideoSessionEndReason, after elapsed: TimeInterval, refused: Bool = false) -> Duration {
+        DoorVideoBusyPolicy.waitBeforeOffer(
+            lastSessionEnded: t0, reason: reason, shortCooldownRefused: refused, now: t0.addingTimeInterval(elapsed))
+    }
+
+    @Test func clientCloseWaitsThreeSeconds() {
+        #expect(wait(.closedByClient, after: 0) == .seconds(3))
+        #expect(wait(.closedByClient, after: 2) == .seconds(1))
+        #expect(wait(.closedByClient, after: 3) == .zero)
+        #expect(wait(.closedByClient, after: 4) == .zero)
+    }
+
+    @Test func doorEndStillWaitsFifteenSeconds() {
+        #expect(wait(.endedByDoorOrFailure, after: 0) == .seconds(15))
+        #expect(wait(.endedByDoorOrFailure, after: 3) == .seconds(12))
+        #expect(wait(.endedByDoorOrFailure, after: 15) == .zero)
+    }
+
+    @Test func refusedShortCooldownMeansFifteenSeconds() {
+        #expect(wait(.closedByClient, after: 0, refused: true) == .seconds(15))
+    }
+
+    @Test func noPreviousSessionNeverWaits() {
+        #expect(DoorVideoBusyPolicy.waitBeforeOffer(lastSessionEnded: nil, reason: .closedByClient, now: t0) == .zero)
+        #expect(DoorVideoSessionRegistry().waitBeforeOffer(now: t0) == .zero)
+        #expect(DoorVideoSessionRegistry().fullCooldownDeadlineIfShort(now: t0) == nil)
+    }
+
+    @Test func registryDefaultsToDoorEndAndUsesLatestEnd() {
+        let registry = DoorVideoSessionRegistry()
+        registry.recordSessionEnded(at: t0)
+        #expect(registry.waitBeforeOffer(now: t0) == .seconds(15))
+        registry.recordSessionEnded(reason: .closedByClient, at: t0.addingTimeInterval(1))
+        #expect(registry.waitBeforeOffer(now: t0.addingTimeInterval(1)) == .seconds(3))
+        registry.recordSessionEnded(reason: .endedByDoorOrFailure, at: t0.addingTimeInterval(2))
+        #expect(registry.waitBeforeOffer(now: t0.addingTimeInterval(2)) == .seconds(15))
+    }
+
+    @Test func fullCooldownDeadlineOnlyForShortClientClose() {
+        let registry = DoorVideoSessionRegistry()
+        registry.recordSessionEnded(reason: .closedByClient, at: t0)
+        #expect(registry.fullCooldownDeadlineIfShort(now: t0.addingTimeInterval(3)) == t0.addingTimeInterval(15))
+        #expect(registry.fullCooldownDeadlineIfShort(now: t0.addingTimeInterval(15)) == nil)
+        registry.recordSessionEnded(reason: .endedByDoorOrFailure, at: t0)
+        #expect(registry.fullCooldownDeadlineIfShort(now: t0.addingTimeInterval(3)) == nil)
+    }
+
+    @Test func refusalAfterShortCooldownRetriesOnceAndIsRemembered() {
+        let registry = DoorVideoSessionRegistry()
+        registry.recordSessionEnded(reason: .closedByClient, at: t0)
+        let deadline = registry.fullCooldownDeadlineIfShort(now: t0.addingTimeInterval(3))
+        let retry = registry.retryWaitIfShortCooldownRefused(
+            outcome: .doorBusy, fullCooldownDeadline: deadline, now: t0.addingTimeInterval(4))
+        #expect(retry == .seconds(11))
+        #expect(registry.shortCooldownRefused)
+        #expect(registry.fullCooldownDeadlineIfShort(now: t0.addingTimeInterval(4)) == nil)
+        registry.recordSessionEnded(reason: .closedByClient, at: t0.addingTimeInterval(20))
+        #expect(registry.waitBeforeOffer(now: t0.addingTimeInterval(20)) == .seconds(15))
+    }
+
+    @Test func otherOutcomesAndFullCooldownOffersDoNotFallBack() {
+        let registry = DoorVideoSessionRegistry()
+        let others: [DoorVideoBusyPolicy.OfferOutcome] = [
+            .accepted, .noReflexiveCandidate, .unauthorized, .serverError(502), .timedOut, .network,
+        ]
+        for outcome in others {
+            #expect(registry.retryWaitIfShortCooldownRefused(outcome: outcome, fullCooldownDeadline: t0, now: t0) == nil)
+        }
+        #expect(registry.retryWaitIfShortCooldownRefused(outcome: .doorBusy, fullCooldownDeadline: nil, now: t0) == nil)
+        #expect(!registry.shortCooldownRefused)
+    }
+
+    @Test func retryWaitNeverNegative() {
+        let retry = DoorVideoBusyPolicy.retryWaitAfterRefusal(
+            outcome: .doorBusy, fullCooldownDeadline: t0, now: t0.addingTimeInterval(5))
+        #expect(retry == .zero)
+    }
+
+    @Test func diagnosticLines() {
+        #expect(VideoDiagnosticsStage.cooldownWait(seconds: 3, reason: .closedByClient) == "door cooldown: waiting 3.0s (client close)")
+        #expect(VideoDiagnosticsStage.cooldownWait(seconds: 15, reason: .endedByDoorOrFailure) == "door cooldown: waiting 15.0s (door end)")
+        #expect(VideoDiagnosticsStage.shortCooldownRefused(seconds: 11.04) == "short cooldown refused by door; waiting 11.0s and retrying once")
+    }
+}

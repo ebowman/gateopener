@@ -4,7 +4,7 @@ import Foundation
 /// by `DoorVideoBusyPolicy`. This is the shared, stateful counterpart to
 /// that pure policy: `DoorVideoBusyPolicy` knows the *rules* (cooldown
 /// length, how to classify an offer outcome), this type knows the *facts*
-/// (when did a session in this process last end or get accepted).
+/// (when and how did a session in this process last end, or get accepted).
 ///
 /// Intended to be shared by both door-video-owning controllers referenced in
 /// epic gateopener-6s8 (`DoorVideoSession` / the gate-open overlay path and
@@ -30,6 +30,13 @@ public final class DoorVideoSessionRegistry {
     /// `waitBeforeOffer` consults -- see its doc comment below for why.
     public private(set) var lastSessionEnded: Date?
 
+    /// How that most recent session ended (bead gateopener-1pm.8).
+    public private(set) var lastSessionEndReason: DoorVideoSessionEndReason = .endedByDoorOrFailure
+
+    /// Set once the door refuses an offer sent after the short cooldown; the
+    /// full cooldown then applies for the rest of this process.
+    public private(set) var shortCooldownRefused = false
+
     /// When the most recent `rtc/offer` was accepted (HTTP 200) by the door.
     /// Recorded for diagnostics only (e.g. to reconstruct a session's
     /// observed lifetime in logs); it does NOT feed into `waitBeforeOffer`.
@@ -38,8 +45,12 @@ public final class DoorVideoSessionRegistry {
     public init() {}
 
     /// Records that a door-video session's media/connection ended at `at`.
-    public func recordSessionEnded(at: Date = Date()) {
+    public func recordSessionEnded(
+        reason: DoorVideoSessionEndReason = .endedByDoorOrFailure,
+        at: Date = Date()
+    ) {
         lastSessionEnded = at
+        lastSessionEndReason = reason
     }
 
     /// Records that an `rtc/offer` was accepted (HTTP 200) at `at`. An
@@ -64,7 +75,40 @@ public final class DoorVideoSessionRegistry {
     /// would require guessing how long the session will stream for, which
     /// is exactly the kind of estimate this policy avoids.
     public func waitBeforeOffer(now: Date = Date()) -> Duration {
-        DoorVideoBusyPolicy.waitBeforeOffer(lastSessionEnded: lastSessionEnded, now: now)
+        DoorVideoBusyPolicy.waitBeforeOffer(
+            lastSessionEnded: lastSessionEnded,
+            reason: lastSessionEndReason,
+            shortCooldownRefused: shortCooldownRefused,
+            now: now
+        )
+    }
+
+    /// Capture this immediately before sending an offer and hand it back to
+    /// `retryWaitIfShortCooldownRefused`. See
+    /// `DoorVideoBusyPolicy.fullCooldownDeadlineIfShort`.
+    public func fullCooldownDeadlineIfShort(now: Date = Date()) -> Date? {
+        DoorVideoBusyPolicy.fullCooldownDeadlineIfShort(
+            lastSessionEnded: lastSessionEnded,
+            reason: lastSessionEndReason,
+            shortCooldownRefused: shortCooldownRefused,
+            now: now
+        )
+    }
+
+    /// Applies `DoorVideoBusyPolicy.retryWaitAfterRefusal` to a failed offer
+    /// and, when the fallback applies, remembers the refusal.
+    public func retryWaitIfShortCooldownRefused(
+        outcome: DoorVideoBusyPolicy.OfferOutcome,
+        fullCooldownDeadline: Date?,
+        now: Date = Date()
+    ) -> Duration? {
+        let wait = DoorVideoBusyPolicy.retryWaitAfterRefusal(
+            outcome: outcome, fullCooldownDeadline: fullCooldownDeadline, now: now
+        )
+        if wait != nil {
+            shortCooldownRefused = true
+        }
+        return wait
     }
 
     /// Pure helper encoding the rule from gateopener-6s8.2 step 4: a
