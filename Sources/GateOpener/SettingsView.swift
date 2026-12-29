@@ -862,7 +862,8 @@ private struct TestSectionView: View {
         resultIsError = false
 
         Task { @MainActor in
-            await observable.controller.openGate()
+            // No source of its own for the Settings test button.
+            await observable.controller.openGate(source: .macMenu)
             isTesting = false
             switch observable.state {
             case .succeeded:

@@ -169,6 +169,12 @@ public final class GateController {
     private var queuedRequestToken: UUID?
     /// Press id of the queued request (bead gateopener-pi0.8); fired with the request.
     private var queuedPressId: UUID?
+    /// Telemetry collector of the queued press; `nil` when not reported.
+    private var queuedTally: OpenPressTally?
+
+    /// Where finished presses are reported (`GateOpener.gate.open`). `nil`
+    /// reports nothing.
+    public var pressReporter: OpenPressReporter?
 
     /// Tracks the scheduled TTL task for the currently-queued request, so it
     /// can be cancelled the moment the request fires (reachability flip) or
@@ -234,7 +240,33 @@ public final class GateController {
     /// because `requestOpen` returns synchronously and the queued path fires
     /// from a reachability callback, neither of which has a caller scope.
     /// If an open is already in flight, the in-flight open's pressId wins.
-    public func openGate(pressId: UUID? = nil) async {
+    public func openGate(source: TelemetryOpenSource, pressId: UUID? = nil) async {
+        await runOpen(tally: makeTally(source), pressId: pressId)
+    }
+
+    /// One attempt of a press that is counted by someone else
+    /// (`OpenGateFlow`): reports no signal of its own.
+    public func openGateWithinFlow() async {
+        await runOpen(tally: nil, pressId: nil)
+    }
+
+    /// Unreported open, for this module and its tests; app targets must name
+    /// a source.
+    func openGate(pressId: UUID? = nil) async {
+        await runOpen(tally: nil, pressId: pressId)
+    }
+
+    private func makeTally(_ source: TelemetryOpenSource) -> OpenPressTally? {
+        guard let pressReporter else { return nil }
+        let reachability = self.reachability
+        return OpenPressTally(
+            source: source,
+            network: { (reachability as? any TelemetryNetworkProviding)?.telemetryNetwork ?? .unknown },
+            report: pressReporter
+        )
+    }
+
+    private func runOpen(tally: OpenPressTally?, pressId: UUID?) async {
         // Idempotency: if a call is already in flight, await ITS completion
         // rather than starting a new one. This is deterministic under real
         // concurrency (two Tasks calling openGate() "at the same time"), not
@@ -243,6 +275,7 @@ public final class GateController {
         // `GateController` is `@MainActor` — there is no actual concurrent
         // execution between the check and the assignment below.
         if let existing = openTask {
+            OpenPressContext.tally?.noteJoined()
             await existing.value
             return
         }
@@ -256,12 +289,20 @@ public final class GateController {
         }
 
         let task = Task { [weak self] () -> Void in
-            if let pressId {
-                await OpenPressContext.$pressId.withValue(pressId) {
-                    await self?.performOpen()
+            // A flow's tally is inherited; a direct press binds its own.
+            await OpenPressContext.$tally.withValue(tally ?? OpenPressContext.tally) {
+                OpenPressContext.tally?.noteOpenStarted()
+                let succeeded: Bool?
+                if let pressId {
+                    succeeded = await OpenPressContext.$pressId.withValue(pressId) {
+                        await self?.performOpen()
+                    }
+                } else {
+                    succeeded = await self?.performOpen()
                 }
-            } else {
-                await self?.performOpen()
+                if let succeeded {
+                    tally?.finish(succeeded ? .success : .failure)
+                }
             }
         }
         openTask = task
@@ -299,14 +340,24 @@ public final class GateController {
     ///
     /// `pressId` (bead gateopener-pi0.8) is forwarded to `openGate(pressId:)`
     /// on both the immediate and the queued-then-reachable paths.
-    public func requestOpen(pressId: UUID? = nil) {
+    public func requestOpen(source: TelemetryOpenSource, pressId: UUID? = nil) {
+        requestOpen(tally: { self.makeTally(source) }, pressId: pressId)
+    }
+
+    /// Unreported variant, for this module and its tests.
+    func requestOpen(pressId: UUID? = nil) {
+        requestOpen(tally: { nil }, pressId: pressId)
+    }
+
+    private func requestOpen(tally makeRequestTally: () -> OpenPressTally?, pressId: UUID?) {
         if state == .opening || state == .queued {
             return
         }
 
+        let tally = makeRequestTally()
         if reachability.isReachable {
             Task { [weak self] in
-                await self?.openGate(pressId: pressId)
+                await self?.runOpen(tally: tally, pressId: pressId)
             }
             return
         }
@@ -314,6 +365,7 @@ public final class GateController {
         let token = UUID()
         queuedRequestToken = token
         queuedPressId = pressId
+        queuedTally = tally
         state = .queued
 
         queueTTLTask = Task { [weak self, queueTTL, sleep] in
@@ -335,6 +387,8 @@ public final class GateController {
         queuedRequestToken = nil
         queuedPressId = nil
         queueTTLTask = nil
+        queuedTally?.finish(.failure, errorCategory: .offline)
+        queuedTally = nil
         transition(to: .failed(message: "No network"))
     }
 
@@ -349,14 +403,17 @@ public final class GateController {
         queuedRequestToken = nil
         let pressId = queuedPressId
         queuedPressId = nil
+        let tally = queuedTally
+        queuedTally = nil
         queueTTLTask?.cancel()
         queueTTLTask = nil
         Task { [weak self] in
-            await self?.openGate(pressId: pressId)
+            await self?.runOpen(tally: tally, pressId: pressId)
         }
     }
 
-    private func performOpen() async {
+    /// Returns whether the open command was accepted.
+    private func performOpen() async -> Bool {
         state = .opening
 
         do {
@@ -364,8 +421,11 @@ public final class GateController {
             let _ = try await tokenManager.accessToken()
             try await gateClient.open(endpointId: endpointId)
             transition(to: .succeeded(at: Date()))
+            return true
         } catch {
+            OpenPressContext.tally?.noteError(error)
             handleOpenFailure(error)
+            return false
         }
     }
 
@@ -636,6 +696,8 @@ public final class GateController {
         queueTTLTask?.cancel()
         queueTTLTask = nil
         queuedRequestToken = nil
+        queuedTally?.finish(.cancelled)
+        queuedTally = nil
         try? credentialStore.deleteCredentials()
         try? credentialStore.deleteTokens()
         appSettings.reset()

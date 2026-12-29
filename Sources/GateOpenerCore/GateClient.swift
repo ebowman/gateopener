@@ -623,6 +623,9 @@ public struct GateClient: Sendable {
             // still available to classify as a `URLError` for the
             // `.transportFailure(urlErrorCode:)` observer outcome below.
             do {
+                // Counted when sent: a press that times out with this
+                // request still in flight has made the attempt.
+                OpenPressContext.tally?.noteSendStarted()
                 let (data, response) = try await performRequestPreservingRawError(request)
 
                 guard let httpResponse = response as? HTTPURLResponse else {
@@ -978,6 +981,7 @@ public struct GateClient: Sendable {
         willRetry: Bool,
         kind: OpenSendKind = .primary
     ) {
+        if kind == .primary { OpenPressContext.tally?.noteAttempt(outcome) }
         guard let attemptObserver else { return }
         let elapsedSeconds = now().timeIntervalSince(startedAt)
         // Never negative even if `now()` is a test-injected clock that isn't

@@ -170,7 +170,8 @@ public struct OpenGateFlow: Sendable {
         pressAppVersion: String = "",
         awaitConfirmation: @escaping @Sendable (Duration) async -> Void = { _ in },
         notificationBound: Duration = .seconds(2),
-        onFinished: (@Sendable (Outcome) async -> Void)? = nil
+        onFinished: (@Sendable (Outcome) async -> Void)? = nil,
+        press: OpenPressTally? = nil
     ) async -> Outcome {
         func emit(_ phase: OpenPressPhase) {
             guard let journal else { return }
@@ -198,6 +199,7 @@ public struct OpenGateFlow: Sendable {
         emit(.reachability(isReachable: isReachable, detail: reachabilityDetail))
 
         if currentState == .needsSetup {
+            let endedAt = now()
             write(.needsSetup, gateName: gateName, snapshot: snapshot, reloadTimelines: reloadTimelines, now: now)
             emit(.finished(outcome: Outcome.needsSetup.dialog))
             // gateopener-pi0.2: report needs-setup too (bounded like every
@@ -205,6 +207,7 @@ public struct OpenGateFlow: Sendable {
             if let onFinished {
                 await Self.boundedAwait(bound: notificationBound, sleep: sleep) { await onFinished(.needsSetup) }
             }
+            press?.finish(.failure, errorCategory: .auth, endedAt: endedAt)
             return .needsSetup
         }
 
@@ -222,6 +225,7 @@ public struct OpenGateFlow: Sendable {
         var lastFailure: String?
         var finalOutcome: Outcome?
         var terminalOverride: GateState?
+        var gaveUpOffline = false
 
         loop: while true {
             // (b) Not reachable: wait (bounded by the deadline) for connectivity.
@@ -230,6 +234,7 @@ public struct OpenGateFlow: Sendable {
                 let cameBack = await waitForReachability(remaining())
                 if !cameBack {
                     finalOutcome = .failed(message: "No network")
+                    gaveUpOffline = true
                     break loop
                 }
                 reachableNow = true
@@ -254,7 +259,9 @@ public struct OpenGateFlow: Sendable {
             let result = await OpenPressContext.$pressId.withValue(pressId) {
                 await OpenPressContext.$pressStartedAt.withValue(pressStartedAt) {
                     await OpenPressContext.$pressSource.withValue(pressSource) {
-                        await raceAgainstTimeout(timeout: remaining(), open: open)
+                        await OpenPressContext.$tally.withValue(press) {
+                            await raceAgainstTimeout(timeout: remaining(), open: open)
+                        }
                     }
                 }
             }
@@ -304,6 +311,8 @@ public struct OpenGateFlow: Sendable {
         }
 
         let outcome = finalOutcome ?? .timedOut
+        // The press ends here; journal and notification time do not count.
+        let endedAt = now()
         let terminalState: GateState
         if let terminalOverride {
             terminalState = terminalOverride
@@ -334,6 +343,15 @@ public struct OpenGateFlow: Sendable {
         // (gateopener-pi0.2), here and at the entry guard above.
         if let onFinished {
             await Self.boundedAwait(bound: notificationBound, sleep: sleep) { await onFinished(outcome) }
+        }
+
+        // Telemetry last: the extension's reporter takes a blocking file
+        // lock, which must not delay the snapshot, journal or notification.
+        switch outcome {
+        case .opened: press?.finish(.success, endedAt: endedAt)
+        case .failed: press?.finish(.failure, errorCategory: gaveUpOffline ? .offline : nil, endedAt: endedAt)
+        case .timedOut: press?.finish(.failure, errorCategory: .timeout, endedAt: endedAt)
+        case .needsSetup: press?.finish(.failure, errorCategory: .auth, endedAt: endedAt)
         }
 
         // gateopener-pi0.5: the result is already decided and journaled; give

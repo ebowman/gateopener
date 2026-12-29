@@ -55,6 +55,16 @@ public enum SharedContainer {
         return container.appendingPathComponent("open-attempts.jsonl")
     }
 
+    /// `OpenPressQueue`'s file: presses finished in an extension process,
+    /// waiting for the app to send them. `nil` when the container is
+    /// unavailable.
+    public static func openPressQueueURL() -> URL? {
+        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId) else {
+            return nil
+        }
+        return container.appendingPathComponent("telemetry-open-presses.jsonl")
+    }
+
     /// File in the App Group holding the last few open-history transfers sent
     /// from the watch (bead gateopener-3d7.17). `nil` when the container is
     /// unavailable.

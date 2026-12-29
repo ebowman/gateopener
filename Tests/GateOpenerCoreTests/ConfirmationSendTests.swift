@@ -367,3 +367,36 @@ private let gateId = "VIP#OD#SB100001.1"
     #expect(decoded == .attempt(record))
     #expect(String(decoding: data, as: UTF8.self).contains(#""sendKind":"confirmation""#))
 }
+
+// MARK: - Telemetry
+
+private final class PressSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [FinishedOpenPress] = []
+    var presses: [FinishedOpenPress] { lock.withLock { items } }
+    var report: OpenPressReporter { { press in self.lock.withLock { self.items.append(press) } } }
+}
+
+/// Breaks if the confirmation send produces a signal or counts as an attempt.
+@MainActor
+@Test func confirmationSendRecordsNoSignalAndNoAttempt() async {
+    let script = RequestScript(statuses: [202, 202])
+    let (tokenManager, _) = makeSeededTokenManager()
+    let client = GateClient(
+        session: makeSequencedSession(script: script),
+        tokenManager: tokenManager,
+        retryPolicy: .noDelay(confirmationSends: 1)
+    )
+    let settings = AppSettings(defaults: UserDefaults(suiteName: "confirm-\(UUID().uuidString)")!)
+    settings.selectedEndpointId = gateId
+    let controller = GateController(
+        gateClient: client, tokenManager: tokenManager,
+        credentialStore: MockCredentialStore(), appSettings: settings, sleep: { _ in }
+    )
+    let sink = PressSink()
+    controller.pressReporter = sink.report
+    await controller.openGate(source: .macMenu)
+    await settle(client)
+    #expect(script.requestCount == 2)
+    #expect(sink.presses.map(\.attempts) == [.one])
+}

@@ -32,6 +32,31 @@ public enum TelemetryMapping {
         }
     }
 
+    /// The category of an error that ended an open, for failures no attempt
+    /// record describes. Associated strings are never read.
+    public static func errorCategory(forOpenError error: any Error) -> TelemetryErrorCategory {
+        switch error {
+        case is TokenManagerError, is KeychainError:
+            return .auth
+        case let error as ComelitError:
+            switch error {
+            case .invalidCredentials, .missingRefreshToken, .stateMismatch:
+                return .auth
+            case .server(let status, _):
+                return errorCategory(forHTTPStatus: status)
+            case .network(_, let code):
+                guard let code else { return .other }
+                return errorCategory(for: .transportFailure(urlErrorCode: code))
+            case .decoding:
+                return .other
+            }
+        case let error as URLError:
+            return errorCategory(for: .transportFailure(urlErrorCode: error.code.rawValue))
+        default:
+            return .other
+        }
+    }
+
     /// The category of a failed request's HTTP status. Anything outside
     /// 4xx/5xx, including values that are not HTTP statuses, is `.other`.
     private static func errorCategory(forHTTPStatus status: Int) -> TelemetryErrorCategory {

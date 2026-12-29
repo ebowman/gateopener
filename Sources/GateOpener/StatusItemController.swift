@@ -159,7 +159,7 @@ final class StatusItemController: NSObject {
 
         let controller = observable.controller
         Task {
-            await controller.openGate()
+            await controller.openGate(source: .macMenu)
         }
     }
 

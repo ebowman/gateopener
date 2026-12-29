@@ -424,6 +424,9 @@ public enum OpenJournalEntry: Codable, Sendable, Equatable {
 public enum OpenPressContext {
     @TaskLocal public static var pressId: UUID?
 
+    /// Telemetry collector of the current press, told about each attempt.
+    @TaskLocal static var tally: OpenPressTally?
+
     /// The moment the current press began (see `OpenPressPhase.started`),
     /// bound alongside `pressId` by `OpenGateFlow.run` around its `open()`
     /// invocation. Lets code running inside `open()` (e.g. `AppEnvironment

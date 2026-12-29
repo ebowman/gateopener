@@ -127,6 +127,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sink: telemetry,
             isEnabled: { telemetrySettings.telemetryEnabled }
         )
+        if let recorder = observable.telemetryRecorder {
+            controller.pressReporter = { recorder.record($0.signal) }
+        }
         observable.telemetryConsent = TelemetryConsentController(
             settings: telemetrySettings,
             recorder: observable.telemetryRecorder,
@@ -172,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let observableStateChange = controller.onStateChange
         let notificationPresenter = NotificationPresenter(
             retryHandler: { [weak controller] in
-                Task { await controller?.openGate() }
+                Task { await controller?.openGate(source: .notificationRetry) }
             },
             updateClickHandler: { UpdateChecker.showAvailableUpdate() }
         )
@@ -226,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             Task {
-                await controller.openGate()
+                await controller.openGate(source: .macHotkey)
             }
         }
         // Bead gateopener-3vq.2: apply the PERSISTED preference rather than
