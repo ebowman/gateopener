@@ -36,6 +36,10 @@ struct SettingsView: View {
 
             AutomaticUpdateChecksSectionView(observable: observable)
 
+            if let telemetryConsent = observable.telemetryConsent {
+                TelemetryConsentSectionView(consent: telemetryConsent)
+            }
+
             Divider()
 
             GlobalHotkeySectionView(observable: observable)
@@ -176,6 +180,46 @@ private struct AutomaticUpdateChecksSectionView: View {
 
     private func refresh() {
         lastCheck = AppSettings().lastUpdateCheckDate
+    }
+}
+
+// MARK: - Anonymous usage data
+
+private struct TelemetryConsentSectionView: View {
+    let consent: TelemetryConsentController
+
+    @State private var isEnabled: Bool
+
+    init(consent: TelemetryConsentController) {
+        self.consent = consent
+        _isEnabled = State(initialValue: consent.isEnabled)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(TelemetryConsentController.toggleTitle, isOn: binding)
+
+            Text(TelemetryConsentController.footer)
+                .foregroundStyle(.secondary)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Link(
+                TelemetryConsentController.documentationLinkTitle,
+                destination: TelemetryConsentController.documentationURL
+            )
+            .font(.callout)
+        }
+    }
+
+    private var binding: Binding<Bool> {
+        Binding(
+            get: { isEnabled },
+            set: { enabled in
+                consent.setEnabled(enabled)
+                isEnabled = consent.isEnabled
+            }
+        )
     }
 }
 

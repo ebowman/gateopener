@@ -127,6 +127,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sink: telemetry,
             isEnabled: { telemetrySettings.telemetryEnabled }
         )
+        observable.telemetryConsent = TelemetryConsentController(
+            settings: telemetrySettings,
+            recorder: observable.telemetryRecorder,
+            sink: telemetry
+        )
 
         // "View door" (bead gateopener-12h.5): only constructed when the
         // real (non-mock) dependency graph produced concrete

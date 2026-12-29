@@ -61,9 +61,11 @@ final class GateControllerObservable {
     /// The only route for telemetry signals, set once by `AppDelegate`.
     var telemetryRecorder: TelemetryRecorder?
 
-    /// The sink behind `telemetryRecorder`, set once by `AppDelegate`. Call
-    /// `startIfAllowed()` after the opt-out setting is turned on.
+    /// The sink behind `telemetryRecorder`, set once by `AppDelegate`.
     var telemetry: DeferredTelemetrySink?
+
+    /// Backs the Settings toggle, set once by `AppDelegate`.
+    var telemetryConsent: TelemetryConsentController?
 
     init(controller: GateController) {
         self.controller = controller

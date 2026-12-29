@@ -2,6 +2,12 @@
 /// `GateOpenerCore` has no SDK dependency.
 public protocol TelemetrySink: Sendable {
     func send(_ signal: TelemetrySignal)
+    /// Stops the underlying SDK; nothing more may be sent by this sink.
+    func stop()
+}
+
+extension TelemetrySink {
+    public func stop() {}
 }
 
 /// A sink that drops every signal.
