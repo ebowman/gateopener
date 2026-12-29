@@ -41,6 +41,11 @@ enum UpdateChecker {
 
     private static let runner = UpdateCheckRunner(settings: AppSettings(), store: availableUpdateStore)
 
+    /// Set once by `AppDelegate`; records checks and failed installs.
+    static var telemetryRecorder: TelemetryRecorder? {
+        didSet { runner.telemetryRecorder = telemetryRecorder }
+    }
+
     /// Checks without any UI.
     static func checkSilently() async -> UpdateCheckOutcome {
         let outcome = await runner.checkSilently(currentVersion: bundleVersion())
@@ -129,6 +134,7 @@ enum UpdateChecker {
         do {
             dmgURL = try await UpdateFetcher.downloadDMG(manifest: manifest)
         } catch {
+            recordInstallFailed()
             presentError(message: "Could not download the update: \(UpdateCheckOutcome.describe(error))")
             return
         }
@@ -141,6 +147,7 @@ enum UpdateChecker {
             // unverified artifact.
             try? FileManager.default.removeItem(at: dmgURL)
             logger.error("update verification failed: \(String(describing: error), privacy: .public)")
+            recordInstallFailed()
             presentError(message: "The downloaded update could not be verified and was discarded. GateOpener has not been changed.")
             return
         }
@@ -151,8 +158,13 @@ enum UpdateChecker {
             // does not meaningfully continue past this point.
         } catch {
             logger.error("update swap launch failed: \(String(describing: error), privacy: .public)")
+            recordInstallFailed()
             presentError(message: "Could not start the update installer. GateOpener has not been changed.")
         }
+    }
+
+    private static func recordInstallFailed() {
+        telemetryRecorder?.record(.updateInstall(outcome: .installFailed))
     }
 
     // MARK: - Alerts

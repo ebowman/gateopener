@@ -69,6 +69,9 @@ public final class UpdateCheckRunner {
     private let session: URLSession
     private let now: () -> Date
 
+    /// Where each check is recorded, once. `nil` records nothing.
+    public var telemetryRecorder: TelemetryRecorder?
+
     /// The silent check in flight, if any.
     private var silentCheck: Task<UpdateCheckOutcome, Never>?
     /// True once a user request (manual check or install prompt) is waiting
@@ -105,9 +108,15 @@ public final class UpdateCheckRunner {
     /// Returns `.skippedBusy` immediately, without fetching, if another
     /// check or prompt is in progress.
     public func checkSilently(currentVersion: String) async -> UpdateCheckOutcome {
-        guard begin() else { return .skippedBusy }
+        guard begin() else {
+            recordCheck(.automatic, .skippedBusy)
+            return .skippedBusy
+        }
         let task = Task {
             let outcome = await fetchAndRecord(currentVersion: currentVersion)
+            // Recorded here only: a user request that adopts this check
+            // fetches nothing and records nothing.
+            recordCheck(.automatic, outcome)
             silentCheck = nil
             if userRequestAdoptedSilent {
                 recordAsAnnounced(outcome)
@@ -130,11 +139,26 @@ public final class UpdateCheckRunner {
         currentVersion: String,
         present: @escaping @MainActor (UpdateCheckOutcome) async -> Void
     ) -> Bool {
-        startUserRequest(
-            whenIdle: { await self.fetchAndRecord(currentVersion: currentVersion) },
+        let started = startUserRequest(
+            whenIdle: {
+                let outcome = await self.fetchAndRecord(currentVersion: currentVersion)
+                self.recordCheck(.manual, outcome)
+                return outcome
+            },
             afterSilent: { $0 },
             present: present
         )
+        if !started {
+            recordCheck(.manual, .skippedBusy)
+        }
+        return started
+    }
+
+    private func recordCheck(_ trigger: TelemetryUpdateTrigger, _ outcome: UpdateCheckOutcome) {
+        telemetryRecorder?.record(.updateCheck(
+            trigger: trigger,
+            outcome: TelemetryMapping.updateOutcome(for: outcome)
+        ))
     }
 
     /// Starts a user-requested install prompt for the already known

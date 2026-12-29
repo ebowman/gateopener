@@ -176,6 +176,10 @@ public final class GateController {
     /// reports nothing.
     public var pressReporter: OpenPressReporter?
 
+    /// Where sign-in, sign-out and shortcut changes are recorded. `nil`
+    /// records nothing.
+    public var telemetryRecorder: TelemetryRecorder?
+
     /// Tracks the scheduled TTL task for the currently-queued request, so it
     /// can be cancelled the moment the request fires (reachability flip) or
     /// is dropped (`signOut()`).
@@ -577,6 +581,19 @@ public final class GateController {
     /// credentials saved this call are also rolled back, matching the
     /// `.invalidCredentials` case, since setup as a whole did not succeed).
     public func performFirstTimeSetup(username: String, password: String) async throws {
+        do {
+            try await signIn(username: username, password: password)
+        } catch {
+            telemetryRecorder?.record(.signIn(
+                outcome: error is CancellationError ? .cancelled : .failure,
+                errorCategory: TelemetryMapping.errorCategory(forSignInError: error)
+            ))
+            throw error
+        }
+        telemetryRecorder?.record(.signIn(outcome: .success, errorCategory: .none))
+    }
+
+    private func signIn(username: String, password: String) async throws {
         try credentialStore.saveCredentials(username: username, password: password)
 
         do {
@@ -670,6 +687,7 @@ public final class GateController {
     /// responsible for calling this AND applying the same value to
     /// `GlobalHotkey` so persistence and live effect never drift apart.
     public func setShortcutPreference(_ preference: ShortcutPreference) {
+        telemetryRecorder?.recordShortcutChange(from: appSettings.shortcutPreference, to: preference)
         appSettings.shortcutPreference = preference
     }
 
@@ -702,5 +720,6 @@ public final class GateController {
         try? credentialStore.deleteTokens()
         appSettings.reset()
         state = .needsSetup
+        telemetryRecorder?.record(.signOut(reason: .user))
     }
 }

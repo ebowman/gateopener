@@ -129,6 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         if let recorder = observable.telemetryRecorder {
             controller.pressReporter = { recorder.record($0.signal) }
+            controller.telemetryRecorder = recorder
+            UpdateChecker.telemetryRecorder = recorder
         }
         observable.telemetryConsent = TelemetryConsentController(
             settings: telemetrySettings,
@@ -284,6 +286,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             bundleIdentifier: Bundle.main.bundleIdentifier,
             environment: ProcessInfo.processInfo.environment
         ) {
+            // After `startIfAllowed()`, or the signal would be dropped.
+            observable.telemetryRecorder?.recordLaunch(
+                version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
+                settings: appSettings
+            )
             notificationPresenter.startHandlingClicks()
             let scheduler = AutomaticUpdateScheduler(settings: appSettings) { manifest in
                 await notificationPresenter.postUpdateAvailable(manifest)

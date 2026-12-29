@@ -32,7 +32,7 @@ struct SettingsView: View {
                 .font(.title2)
                 .bold()
 
-            LaunchAtLoginSectionView()
+            LaunchAtLoginSectionView(observable: observable)
 
             AutomaticUpdateChecksSectionView(observable: observable)
 
@@ -79,6 +79,8 @@ struct SettingsView: View {
 /// appears) and again after every write attempt — so it can never show
 /// "on" while the system actually has it registered "off" or vice versa.
 private struct LaunchAtLoginSectionView: View {
+    let observable: GateControllerObservable
+
     @State private var isEnabled = false
     @State private var isUpdating = false
     @State private var errorMessage: String?
@@ -120,6 +122,7 @@ private struct LaunchAtLoginSectionView: View {
     private func setEnabled(_ newValue: Bool) {
         errorMessage = nil
         isUpdating = true
+        let wasEnabled = LaunchAtLogin.isEnabled
         do {
             try LaunchAtLogin.setEnabled(newValue)
         } catch {
@@ -131,6 +134,7 @@ private struct LaunchAtLoginSectionView: View {
         // Reconcile to the REAL status regardless of success or failure —
         // this is what makes the toggle never lie about its state.
         refreshFromSystem()
+        observable.telemetryRecorder?.recordSettingChange(.launchAtLogin, from: wasEnabled, to: isEnabled)
         isUpdating = false
     }
 }
@@ -168,6 +172,11 @@ private struct AutomaticUpdateChecksSectionView: View {
         Binding(
             get: { AppSettings().automaticUpdateChecksEnabled },
             set: { enabled in
+                observable.telemetryRecorder?.recordSettingChange(
+                    .automaticUpdateChecks,
+                    from: AppSettings().automaticUpdateChecksEnabled,
+                    to: enabled
+                )
                 AppSettings().automaticUpdateChecksEnabled = enabled
                 if enabled {
                     observable.updateScheduler?.start()

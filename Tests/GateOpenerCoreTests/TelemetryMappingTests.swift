@@ -137,3 +137,35 @@ struct TelemetryMappingTests {
         }
     }
 }
+
+struct SignInErrorMappingTests {
+    @Test(arguments: [
+        (ComelitError.invalidCredentials, TelemetryErrorCategory.auth),
+        (.missingRefreshToken, .auth),
+        (.stateMismatch, .auth),
+        (.server(status: 401, body: "x"), .auth),
+        (.server(status: 429, body: "x"), .http4xx),
+        (.server(status: 503, body: "x"), .http5xx),
+        (.network("x", code: URLError.Code.notConnectedToInternet.rawValue), .offline),
+        (.network("x", code: URLError.Code.timedOut.rawValue), .timeout),
+        (.network("x"), .other),
+        (.decoding("x"), .other),
+    ])
+    func comelitErrors(error: ComelitError, expected: TelemetryErrorCategory) {
+        #expect(TelemetryMapping.errorCategory(forSignInError: error) == expected)
+    }
+
+    @Test func otherErrorTypes() {
+        let map = { TelemetryMapping.errorCategory(forSignInError: $0) }
+        #expect(map(URLError(.notConnectedToInternet)) == .offline)
+        #expect(map(URLError(.timedOut)) == .timeout)
+        #expect(map(URLError(.badURL)) == .other)
+        #expect(map(TokenManagerError.notConfigured) == .auth)
+        #expect(map(KeychainError.decodeFailed) == .auth)
+        #expect(map(GateClientError.noGateFound) == .other)
+        #expect(map(GateClientError.noEndpointsFound) == .other)
+        #expect(map(CancellationError()) == .none)
+        struct Unknown: Error {}
+        #expect(map(Unknown()) == .other)
+    }
+}

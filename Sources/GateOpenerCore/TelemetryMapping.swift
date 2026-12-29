@@ -57,6 +57,24 @@ public enum TelemetryMapping {
         }
     }
 
+    // MARK: - Sign-in
+
+    /// The category of an error that ended a sign-in attempt. A cancellation
+    /// is not an error (`.none`). Associated strings are never read.
+    public static func errorCategory(forSignInError error: any Error) -> TelemetryErrorCategory {
+        switch error {
+        case is CancellationError:
+            return .none
+        case let error as GateClientError:
+            switch error {
+            case .noEndpointsFound, .noGateFound:
+                return .other
+            }
+        default:
+            return errorCategory(forOpenError: error)
+        }
+    }
+
     /// The category of a failed request's HTTP status. Anything outside
     /// 4xx/5xx, including values that are not HTTP statuses, is `.other`.
     private static func errorCategory(forHTTPStatus status: Int) -> TelemetryErrorCategory {

@@ -34,6 +34,70 @@ struct UpdateCheckTests {
         return UpdateCheckRunner(settings: settings, store: AvailableUpdateStore(), session: session, now: { time })
     }
 
+    private final class Signals: TelemetrySink, @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [TelemetrySignal] = []
+        func send(_ signal: TelemetrySignal) { lock.withLock { stored.append(signal) } }
+        var all: [TelemetrySignal] { lock.withLock { stored } }
+    }
+
+    private func attachSink(_ runner: UpdateCheckRunner) -> Signals {
+        let sink = Signals()
+        runner.telemetryRecorder = TelemetryRecorder(sink: sink, isEnabled: { true })
+        return sink
+    }
+
+    @Test(arguments: [(200, "9.9.9", TelemetryUpdateOutcome.available), (200, "1.0.0", .upToDate), (500, "1.0.0", .failed)])
+    func automaticCheckRecordsOnce(status: Int, version: String, expected: TelemetryUpdateOutcome) async throws {
+        let runner = try makeRunner(status: status, version: version, settings: makeSettings())
+        let sink = attachSink(runner)
+
+        _ = await runner.checkSilently(currentVersion: "1.0.0")
+
+        #expect(sink.all == [.updateCheck(trigger: .automatic, outcome: expected)])
+    }
+
+    @Test func manualCheckRecordsOnce() async throws {
+        let runner = try makeRunner(status: 200, version: "1.0.0", settings: makeSettings())
+        let sink = attachSink(runner)
+
+        await withCheckedContinuation { continuation in
+            _ = runner.startManualCheck(currentVersion: "1.0.0") { _ in continuation.resume() }
+        }
+
+        #expect(sink.all == [.updateCheck(trigger: .manual, outcome: .upToDate)])
+    }
+
+    @Test func busyChecksRecordSkipped() async throws {
+        let runner = try makeRunner(status: 200, version: "1.0.0", settings: makeSettings())
+        let sink = attachSink(runner)
+        #expect(runner.begin())
+
+        _ = await runner.checkSilently(currentVersion: "1.0.0")
+        #expect(!runner.startManualCheck(currentVersion: "1.0.0") { _ in })
+
+        #expect(sink.all == [
+            .updateCheck(trigger: .automatic, outcome: .skipped),
+            .updateCheck(trigger: .manual, outcome: .skipped),
+        ])
+    }
+
+    @Test func adoptedSilentCheckIsRecordedOnce() async throws {
+        let gate = DispatchSemaphore(value: 0)
+        let runner = try makeRunner(status: 200, version: "1.0.0", settings: makeSettings(), gate: gate)
+        let sink = attachSink(runner)
+
+        let silent = Task { await runner.checkSilently(currentVersion: "1.0.0") }
+        while !runner.isBusy { await Task.yield() }
+        await withCheckedContinuation { continuation in
+            #expect(runner.startManualCheck(currentVersion: "1.0.0") { _ in continuation.resume() })
+            gate.signal()
+        }
+        _ = await silent.value
+
+        #expect(sink.all == [.updateCheck(trigger: .automatic, outcome: .upToDate)])
+    }
+
     @Test func newerVersionSetsStoreAndDate() async throws {
         let settings = makeSettings()
         let runner = try makeRunner(status: 200, version: "9.9.9", settings: settings)

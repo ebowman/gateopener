@@ -36,6 +36,9 @@ public final class AppSettings: @unchecked Sendable {
         static let automaticUpdateChecksEnabled = "ie.boboco.GateOpener.automaticUpdateChecksEnabled"
         static let lastUpdateCheckDate = "ie.boboco.GateOpener.lastUpdateCheckDate"
         static let lastNotifiedUpdateVersion = "ie.boboco.GateOpener.lastNotifiedUpdateVersion"
+        /// Deliberately NOT in `all`: signing out must not make the next
+        /// launch look like a first launch.
+        static let lastLaunchedVersion = "ie.boboco.GateOpener.lastLaunchedVersion"
         /// Deliberately NOT in `all`: the telemetry opt-out survives sign-out.
         static let telemetryEnabled = "ie.boboco.GateOpener.telemetryEnabled"
 
@@ -99,6 +102,13 @@ public final class AppSettings: @unchecked Sendable {
     public var watchProvisioningAppliedAt: Date? {
         get { defaults.object(forKey: Keys.watchProvisioningAppliedAt) as? Date }
         set { defaults.set(newValue, forKey: Keys.watchProvisioningAppliedAt) }
+    }
+
+    /// The app version at the previous launch (Mac), used to notice that a new
+    /// version was installed. Survives sign-out.
+    public var lastLaunchedVersion: String? {
+        get { defaults.string(forKey: Keys.lastLaunchedVersion) }
+        set { defaults.set(newValue, forKey: Keys.lastLaunchedVersion) }
     }
 
     /// The `pressId` of the last-press banner (bead gateopener-pi0.3) the user
