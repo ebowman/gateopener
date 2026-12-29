@@ -57,6 +57,8 @@ public final class VideoAttemptCounter: @unchecked Sendable {
 
 /// One finished session.
 public struct FinishedVideoSession: Equatable, Sendable {
+    /// Mac view sessions only; `nil` elsewhere.
+    public let trigger: TelemetryVideoTrigger?
     public let end: VideoSessionEnd
     /// Start to first frame; `nil` if no frame arrived.
     public let firstFrame: TelemetryDurationBucket?
@@ -90,7 +92,7 @@ public struct FinishedVideoSession: Equatable, Sendable {
     /// The `GateOpener.video.session` signal (view sessions only).
     public var viewSignal: TelemetrySignal {
         .videoSession(
-            firstFrame: firstFrame, end: end.telemetryEnd, errorCategory: end.errorCategory,
+            trigger: trigger, firstFrame: firstFrame, end: end.telemetryEnd, errorCategory: end.errorCategory,
             streamed: streamed, pair: pair, network: network, attempt: attempt,
             cooldownWait: cooldownWait, stun: stun
         )
@@ -110,6 +112,7 @@ public final class VideoSessionTally {
     private let report: (FinishedVideoSession) -> Void
     private let attemptCounter: VideoAttemptCounter?
     private let attempt: Int
+    private let trigger: TelemetryVideoTrigger?
     private let startedAt: Date
 
     private var network: TelemetryNetwork = .unknown
@@ -128,11 +131,13 @@ public final class VideoSessionTally {
 
     public init(
         attemptCounter: VideoAttemptCounter?,
+        trigger: TelemetryVideoTrigger? = nil,
         now: @escaping () -> Date = Date.init,
         report: @escaping (FinishedVideoSession) -> Void
     ) {
         self.now = now
         self.report = report
+        self.trigger = trigger
         self.attemptCounter = attemptCounter
         self.attempt = attemptCounter?.begin() ?? 1
         self.startedAt = now()
@@ -213,6 +218,7 @@ public final class VideoSessionTally {
             reportedEnd = .doorEnded
         }
         report(FinishedVideoSession(
+            trigger: trigger,
             end: reportedEnd,
             firstFrame: firstFrameAt.map { bucket(startedAt, $0) },
             streamed: firstFrameAt.map { bucket($0, endedAt) },

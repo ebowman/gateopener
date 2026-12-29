@@ -538,6 +538,7 @@ final class OverlayWindowController {
         if openVideoSession != nil {
             Self.logger.notice("a new open arrived while a previous open's video session was still in flight; replacing it")
         }
+        openVideoSession?.noteTelemetryEnd(.superseded)
         teardownOpenVideoSession()
 
         guard appSettings.autoShowDoorVideoOnOpen, let makeDoorVideoSession else { return }

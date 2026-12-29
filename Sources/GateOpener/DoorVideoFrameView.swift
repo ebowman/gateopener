@@ -375,6 +375,7 @@ final class DoorVideoFrameView: NSView, OverlayShowHideResponding {
         let now = Date()
         if let sessionStartedAt, now.timeIntervalSince(sessionStartedAt) >= Self.hardTimeout {
             Self.logger.notice("door video hard timeout reached; reporting session ended")
+            session.noteTelemetryEnd(.hardTimeout)
             reportSessionEnded()
             return
         }
@@ -386,6 +387,8 @@ final class DoorVideoFrameView: NSView, OverlayShowHideResponding {
         }
         if now.timeIntervalSince(lastProgressAt) >= Self.plateauInterval {
             Self.logger.notice("door video frame plateau detected; reporting session ended")
+            // The tally reports a stall after 25s of video as `doorEnded`.
+            session.noteTelemetryEnd(.failed(.mediaStall))
             reportSessionEnded()
         }
     }

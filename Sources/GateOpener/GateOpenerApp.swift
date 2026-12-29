@@ -150,7 +150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             doorVideoOverlayController = DoorVideoOverlayController(appSettings: appSettingsForLaunch) {
                 DoorVideoSession(
                     tokenManager: doorVideoDependenciesForLaunch.tokenManager,
-                    gateClient: doorVideoDependenciesForLaunch.gateClient
+                    gateClient: doorVideoDependenciesForLaunch.gateClient,
+                    telemetryRecorder: observable.telemetryRecorder,
+                    telemetryTrigger: .manual
                 )
             }
         } else {
@@ -207,7 +209,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             overlayWindowController = OverlayWindowController(appSettings: appSettings) {
                 DoorVideoSession(
                     tokenManager: doorVideoDependenciesForLaunch.tokenManager,
-                    gateClient: doorVideoDependenciesForLaunch.gateClient
+                    gateClient: doorVideoDependenciesForLaunch.gateClient,
+                    telemetryRecorder: observable.telemetryRecorder,
+                    telemetryTrigger: .gateOpen
                 )
             }
         } else {

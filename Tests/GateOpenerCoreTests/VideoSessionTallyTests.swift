@@ -262,3 +262,53 @@ private final class Fixture {
         #expect(f.reports.first?.audioIn == .unknown)
     }
 }
+
+/// The Mac feeds the same tally with a `trigger`; these follow its end paths.
+@MainActor
+@Suite struct MacVideoSessionTelemetryTests {
+    private final class MacFakeSink: TelemetrySink, @unchecked Sendable {
+        var signals: [TelemetrySignal] = []
+        func send(_ signal: TelemetrySignal) { signals.append(signal) }
+        func stop() {}
+    }
+
+    private func signals(
+        trigger: TelemetryVideoTrigger,
+        end: VideoSessionEnd,
+        streams: Bool
+    ) -> [[String: String]] {
+        let sink = MacFakeSink()
+        let recorder = TelemetryRecorder(sink: sink, isEnabled: { true })
+        let tally = VideoSessionTally(attemptCounter: VideoAttemptCounter(), trigger: trigger) {
+            recorder.record($0.viewSignal)
+        }
+        if streams { tally.firstFrame() }
+        tally.ended(end)
+        tally.ended(.userClosed)
+        return sink.signals.map(\.parameters)
+    }
+
+    @Test(arguments: TelemetryVideoTrigger.allCases)
+    func triggerIsReported(trigger: TelemetryVideoTrigger) {
+        let sent = signals(trigger: trigger, end: .userClosed, streams: true)
+        #expect(sent.count == 1)
+        #expect(sent.first?["trigger"] == trigger.rawValue)
+        #expect(sent.first?["end"] == "userClosed")
+        #expect(sent.first?["firstFrame"] != "none")
+    }
+
+    @Test(arguments: [
+        (VideoSessionEnd.failed(.noFirstFrame), "failed", "noFirstFrame"),
+        (VideoSessionEnd.failed(.doorBusy), "failed", "doorBusy"),
+        (VideoSessionEnd.userClosed, "userClosed", "none"),
+        (VideoSessionEnd.superseded, "superseded", "none"),
+    ])
+    func endsBeforeFirstFrame(end: VideoSessionEnd, name: String, category: String) {
+        let sent = signals(trigger: .gateOpen, end: end, streams: false)
+        #expect(sent.count == 1)
+        #expect(sent.first?["end"] == name)
+        #expect(sent.first?["errorCategory"] == category)
+        #expect(sent.first?["firstFrame"] == "none")
+        #expect(sent.first?["trigger"] == "gateOpen")
+    }
+}

@@ -93,6 +93,7 @@ final class DoorVideoOverlayController {
 
         if currentSession != nil {
             Self.logger.notice("View door selected while a session was already in flight; replacing it")
+            currentSession?.noteTelemetryEnd(.superseded)
             teardown()
         }
 
@@ -134,6 +135,7 @@ final class DoorVideoOverlayController {
     /// `onClickToDismiss`), and available to any future dismiss affordance
     /// (e.g. a menu toggle) as the single, safe entry point.
     func dismiss() {
+        currentSession?.noteTelemetryEnd(.userClosed)
         teardown()
     }
 

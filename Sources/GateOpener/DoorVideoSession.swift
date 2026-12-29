@@ -162,6 +162,15 @@ public final class DoorVideoSession: NSObject {
     public private(set) var state: DoorVideoSessionState = .idle {
         didSet {
             guard oldValue != state else { return }
+            // Telemetry only; the tally ignores all but its first `ended`.
+            switch state {
+            case .streaming:
+                telemetryTally?.firstFrame()
+            case .ended, .failed:
+                telemetryTally?.ended(pendingEnd ?? .failed(.other))
+            case .idle, .connecting:
+                break
+            }
             onStateChange?(state)
         }
     }
@@ -173,6 +182,18 @@ public final class DoorVideoSession: NSObject {
     private let tokenManager: TokenManager
     private let gateClient: GateClient
     private let session: URLSession
+
+    /// Telemetry (observe only): one `video.session` per started session.
+    private let telemetryRecorder: TelemetryRecorder?
+    private let telemetryTrigger: TelemetryVideoTrigger?
+    private var telemetryTally: VideoSessionTally?
+    /// Why the session is ending, set where the cause is known.
+    private var pendingEnd: VideoSessionEnd?
+
+    /// Records why the caller is about to stop this session. Does not stop it.
+    func noteTelemetryEnd(_ end: VideoSessionEnd) {
+        pendingEnd = end
+    }
 
     /// Guards `stop()`/`close()` idempotency and prevents `start()` from
     /// being invoked more than once per instance (this type is ONE
@@ -236,11 +257,15 @@ public final class DoorVideoSession: NSObject {
     public init(
         tokenManager: TokenManager,
         gateClient: GateClient,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        telemetryRecorder: TelemetryRecorder? = nil,
+        telemetryTrigger: TelemetryVideoTrigger? = nil
     ) {
         self.tokenManager = tokenManager
         self.gateClient = gateClient
         self.session = session
+        self.telemetryRecorder = telemetryRecorder
+        self.telemetryTrigger = telemetryTrigger
 
         let config = WKWebViewConfiguration()
         let contentController = WKUserContentController()
@@ -375,9 +400,11 @@ public final class DoorVideoSession: NSObject {
         } catch TokenManagerError.notConfigured {
             recordDiag(VideoDiagnosticsStage.tokenResolved(outcome: .failed("notConfigured")))
             recordDiag(VideoDiagnosticsStage.authDiscoveryDuration(ms: Self.elapsedMs(since: branchStart)))
+            pendingEnd = .failed(.auth)
             return .failure(message: "Sign-in required")
         } catch {
             recordDiag(VideoDiagnosticsStage.tokenResolved(outcome: .failed(String(describing: error))))
+            pendingEnd = .failed(TelemetryMapping.errorCategory(forOpenError: error))
             recordDiag(VideoDiagnosticsStage.authDiscoveryDuration(ms: Self.elapsedMs(since: branchStart)))
             return .failure(message: "Could not get access token")
         }
@@ -393,6 +420,7 @@ public final class DoorVideoSession: NSObject {
             recordDiag(VideoDiagnosticsStage.endpointResolved(id: endpointId))
         } catch {
             recordDiag(VideoDiagnosticsStage.authDiscoveryDuration(ms: Self.elapsedMs(since: branchStart)))
+            pendingEnd = .failed(TelemetryMapping.errorCategory(forOpenError: error))
             return .failure(message: "Door camera not found")
         }
 
@@ -436,6 +464,7 @@ public final class DoorVideoSession: NSObject {
             return .failure(message: "Video page failed to load")
         }
         Self.logger.notice("\(stunResolution.summary, privacy: .public)")
+        telemetryTally?.stunResolved(TelemetryMapping.stunSource(for: stunResolution.source))
         let resolvedStunAddresses = stunResolution.addresses
         recordDiag(VideoDiagnosticsStage.stunResolved(count: resolvedStunAddresses.count))
         let iceServerURLs = IceServerList.urls(host: Self.stunHost, port: Self.stunPort, resolved: resolvedStunAddresses)
@@ -515,6 +544,10 @@ public final class DoorVideoSession: NSObject {
         }
         hasStarted = true
         startedAt = Date()
+        let recorder = telemetryRecorder
+        telemetryTally = VideoSessionTally(attemptCounter: .shared, trigger: telemetryTrigger) { finished in
+            recorder?.record(finished.viewSignal)
+        }
         state = .connecting
 
         let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
@@ -584,23 +617,28 @@ public final class DoorVideoSession: NSObject {
             let cooldownSeconds = Double(cooldown.components.seconds)
                 + Double(cooldown.components.attoseconds) / 1e18
             recordDiag(VideoDiagnosticsStage.cooldownWait(seconds: cooldownSeconds))
+            telemetryTally?.cooldownBegan()
             try? await Task.sleep(for: cooldown)
+            telemetryTally?.cooldownEnded()
         }
 
         guard !hasStopped else { return }
 
         let answerSDP: String
+        telemetryTally?.offerSent()
         do {
             answerSDP = try await putOfferWithRetry(endpointId: endpointId, token: token, sdp: offerSDP)
         } catch let DoorVideoSessionError.offer(outcome) {
             Self.logger.error("rtc/offer failed: \(String(describing: outcome), privacy: .public)")
             let message = DoorVideoBusyPolicy.failureMessage(for: outcome)
+            pendingEnd = .failed(TelemetryMapping.errorCategory(for: outcome))
             state = .failed(message: message)
             finalizeDiagnostics(.failed(message: message))
             return
         } catch {
             Self.logger.error("rtc/offer failed: \(String(describing: error), privacy: .public)")
             let message = "Could not reach door camera"
+            pendingEnd = .failed(.signalingFailed)
             state = .failed(message: message)
             finalizeDiagnostics(.failed(message: message))
             return
@@ -614,6 +652,7 @@ public final class DoorVideoSession: NSObject {
             answerApplied = true
         } catch {
             let message = "Could not apply video answer"
+            pendingEnd = .failed(.signalingFailed)
             state = .failed(message: message)
             finalizeDiagnostics(.failed(message: message))
             return
@@ -832,6 +871,7 @@ public final class DoorVideoSession: NSObject {
                 recordDiag("candidate pairs: unavailable (js error)")
                 return
             }
+            telemetryTally?.pairSelected(TelemetryMapping.pairType(from: report))
             for line in report.diagLines() {
                 recordDiag(line)
             }
@@ -933,6 +973,7 @@ public final class DoorVideoSession: NSObject {
                 await self.dumpCandidatePairs()
             }
             guard !self.hasStopped else { return }
+            self.pendingEnd = .failed(.noFirstFrame)
             self.state = .failed(message: "No video received")
             self.finalizeDiagnostics(.noVideo)
         }
