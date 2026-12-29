@@ -3,11 +3,9 @@ import Testing
 @testable import GateOpenerCore
 
 struct TelemetrySignalTests {
-    private static let allowedKeys: Set<String> = [
-        "source", "outcome", "errorCategory", "attempts", "duration", "network", "mode", "trigger",
-        "firstFrame", "end", "streamed", "pair", "attempt", "cooldownWait", "stun", "connect",
-        "audioIn", "audioOut", "video", "micPermission", "muted", "reason", "setting", "value",
-    ]
+    /// Signal name to parameter keys, as `TelemetrySignal.catalogue` has them.
+    private static let catalogueKeys = Dictionary(
+        uniqueKeysWithValues: TelemetrySignal.catalogue.map { ($0.name, Set($0.parameters.keys)) })
 
     /// Every case of an enum, followed by nil (for optional arguments).
     private func orNil<T: CaseIterable>(_: T.Type) -> [T?] {
@@ -100,18 +98,14 @@ struct TelemetrySignalTests {
         let pattern = try Regex(#"^[A-Za-z0-9<>.+\-]{1,24}$"#)
         for signal in allSignals() {
             for (key, value) in signal.parameters {
-                #expect(Self.allowedKeys.contains(key), "\(signal.name): key \(key)")
+                #expect(Self.catalogueKeys[signal.name]?.contains(key) == true, "\(signal.name): key \(key)")
                 #expect(value.wholeMatch(of: pattern) != nil, "\(signal.name): \(key)=\(value)")
             }
         }
     }
 
     @Test func signalNamesAreTheCatalogue() {
-        #expect(Set(allSignals().map(\.name)) == [
-            "GateOpener.gate.open", "GateOpener.video.session", "GateOpener.call.session",
-            "GateOpener.auth.signIn", "GateOpener.auth.signOut", "GateOpener.update.check",
-            "GateOpener.update.install", "GateOpener.settings.changed",
-        ])
+        #expect(Set(allSignals().map(\.name)) == Set(Self.catalogueKeys.keys))
     }
 
     @Test func absentOptionalsAreSentAsNoneAndAbsentTriggerIsOmitted() {

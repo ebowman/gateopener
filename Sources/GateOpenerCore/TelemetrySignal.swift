@@ -76,6 +76,27 @@ public struct TelemetrySignal: Equatable, Sendable {
         self.parameters = parameters
     }
 
+    /// One sample of every signal, built by the factories with every optional
+    /// parameter present, so tests read all names and keys from the code.
+    /// Add each new factory here; `docs/telemetry.md` is checked against it.
+    static var catalogue: [TelemetrySignal] {
+        [
+            .gateOpen(source: .appButton, outcome: .success, errorCategory: .none,
+                      attempts: .one, duration: .oneToTwo, network: .wifi),
+            .videoSession(trigger: .manual, firstFrame: .oneToTwo, end: .userClosed, errorCategory: .none,
+                          streamed: .eightToFifteen, pair: .relay, network: .wifi, attempt: .one,
+                          cooldownWait: nil, stun: .fresh),
+            .callSession(connect: .oneToTwo, end: .userClosed, errorCategory: .none,
+                         duration: .eightToFifteen, audioIn: .yes, audioOut: .yes, video: .yes,
+                         micPermission: .granted, muted: .no, pair: .relay, network: .wifi, cooldownWait: nil),
+            .signIn(outcome: .success, errorCategory: .none),
+            .signOut(reason: .user),
+            .updateCheck(trigger: .manual, outcome: .upToDate),
+            .updateInstall(outcome: .installed),
+            .settingsChanged(setting: .telemetry, value: .on),
+        ]
+    }
+
     /// `GateOpener.gate.open`: one per user press.
     public static func gateOpen(
         source: TelemetryOpenSource,

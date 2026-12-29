@@ -34,24 +34,9 @@ to the same public cloud API that Comelit's own mobile app uses. See
 
 ## Apple Watch
 
-The watch app is standalone (it holds its own copy of your credentials,
-provisioned from the paired iPhone). It offers four ways to open the gate:
-
-1. **Watch app button** — a large Open button in the app. _Coming in a later
-   build._
-2. **Smart Stack and complications** — an interactive Open button in the
-   Smart Stack plus circular/corner/inline complications. _Coming in a later
-   build._
-3. **Siri, Shortcuts and the Action Button** — the "Open Gate" App Shortcut
-   from GateOpener runs without launching the app UI. Say "Hey Siri, open
-   the gate with GateOpener", run it from the Shortcuts app, or bind it to
-   the Apple Watch Ultra Action Button: on the watch, **Settings → Action
-   Button → Shortcut → Open Gate**.
-4. **Control Center control (watchOS 26+)** — press the side button, scroll
-   to Edit, and add **Open Gate**. It runs on the watch itself, so it works
-   without the iPhone nearby. watchOS 26 also lists the iPhone's controls
-   under "From Your iPhone"; that copy works too but is routed through the
-   phone, so prefer the native one.
+There is a standalone watch app, provisioned from the paired iPhone. The iPhone
+and watch apps are not built from this repository; see
+[iOS and Apple Watch](#ios-and-apple-watch).
 
 ## Install
 
@@ -266,6 +251,16 @@ before sharing outside the intended recipient.
 If you believe you've found a security issue, please open an issue in this
 repository describing it (without posting any real credentials, tokens, or
 account-identifying details).
+
+## Privacy
+
+GateOpener sends anonymous usage data, which you can turn off with **Share
+anonymous usage data** in Settings. See
+[docs/telemetry.md](docs/telemetry.md) for exactly what is collected.
+
+Third-party software and its licence are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which is also included in the
+Mac app bundle.
 
 ## Contributing
 

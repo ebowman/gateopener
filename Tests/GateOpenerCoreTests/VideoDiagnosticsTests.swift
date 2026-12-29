@@ -25,7 +25,7 @@ struct VideoDiagnosticsTests {
 
     /// MUTATION CHECK: removing the `while textByteCount() > Self.maxBytes`
     /// eviction loop in `VideoDiagnostics.append(_:)`
-    /// (`iOS/App/Video/VideoDiagnostics.swift`) makes `text.utf8.count`
+    /// (`Sources/GateOpenerCore/VideoDiagnostics.swift`) makes `text.utf8.count`
     /// grow unbounded, failing the `<= VideoDiagnostics.maxBytes` assertion
     /// below.
     @Test func appendCapsAt16KBKeepingMostRecentLines() {

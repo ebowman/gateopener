@@ -148,6 +148,8 @@ cp "${RELEASE_BIN}" "${MACOS_DIR}/${APP_NAME}"
 cp "${ICON_ICNS}" "${RESOURCES_DIR}/${ICON_NAME}.icns"
 cp "${OVERLAY_VIDEO}" "${RESOURCES_DIR}/${OVERLAY_VIDEO_NAME}"
 cp "${DOOR_VIDEO_PAGE}" "${RESOURCES_DIR}/${DOOR_VIDEO_PAGE_NAME}"
+# Licence notices of the third-party code linked into the binary.
+cp "${REPO_ROOT}/THIRD_PARTY_NOTICES.md" "${RESOURCES_DIR}/THIRD_PARTY_NOTICES.md"
 
 cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
