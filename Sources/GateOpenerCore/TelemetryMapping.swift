@@ -170,8 +170,25 @@ public enum TelemetryMapping {
         }
     }
 
+    public static func errorCategory(for code: DoorVideoNegotiationCode) -> TelemetryErrorCategory {
+        switch code {
+        case .noReflexiveCandidate: return .stunTimeout
+        case .gatheringTimeout, .gatheringClosed: return .iceFailed
+        case .microphone: return .permissionDenied
+        }
+    }
+
+    public static func stunSource(for source: IceServerList.StunAddressSource) -> TelemetryStunSource {
+        switch source {
+        case .fresh: return .fresh
+        case .cached: return .cached
+        case .none: return .none
+        }
+    }
+
     /// Negotiation failures (`DoorVideoNegotiationFailure`) arrive as untyped
-    /// errors with no case to switch on, so all are `.other`.
+    /// errors with no case to switch on, so all are `.other`; use the
+    /// `DoorVideoNegotiationCode` mapping where the code was captured.
     public static func errorCategory(forNegotiationError error: any Error) -> TelemetryErrorCategory {
         .other
     }

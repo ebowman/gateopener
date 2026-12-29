@@ -1,5 +1,13 @@
 import Foundation
 
+/// The stable `error.code` values thrown by `Resources/door-video.html`.
+public enum DoorVideoNegotiationCode: String, CaseIterable, Sendable {
+    case noReflexiveCandidate = "ice-no-reflexive"
+    case gatheringTimeout = "ice-gathering-timeout"
+    case gatheringClosed = "ice-gathering-closed"
+    case microphone = "mic-error"
+}
+
 /// Maps stable error codes emitted by `Resources/door-video.html` to short,
 /// actionable UI text shared by the macOS and iOS video callers.
 public enum DoorVideoNegotiationFailure {
