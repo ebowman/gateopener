@@ -20,8 +20,20 @@ public enum TelemetryStartPolicy {
             || modes.contains { environment[$0] == "1" }
     }
 
+    /// Whether the user's choice permits reporting. A watch does not know that
+    /// choice until the phone has provisioned it (`provisioningReceived`);
+    /// until then signals are dropped, never queued.
+    public static func userAllows(
+        telemetryEnabled: Bool,
+        isWatch: Bool,
+        provisioningReceived: Bool
+    ) -> Bool {
+        telemetryEnabled && (!isWatch || provisioningReceived)
+    }
+
     /// True only for the real installed app, with an app id, outside test
-    /// runs, while the user has not opted out.
+    /// runs, while the user has not opted out. The watch app also needs
+    /// `provisioningReceived`.
     ///
     /// - Parameter expectedBundleIdentifier: The identifier of the app that
     ///   is asking; defaults to the Mac app's.
@@ -30,11 +42,16 @@ public enum TelemetryStartPolicy {
         bundleIdentifier: String?,
         expectedBundleIdentifier: String = macBundleIdentifier,
         isTestRun: Bool,
-        telemetryEnabled: Bool
+        telemetryEnabled: Bool,
+        provisioningReceived: Bool = false
     ) -> Bool {
         !appID.isEmpty
             && bundleIdentifier == expectedBundleIdentifier
             && !isTestRun
-            && telemetryEnabled
+            && userAllows(
+                telemetryEnabled: telemetryEnabled,
+                isWatch: expectedBundleIdentifier == watchBundleIdentifier,
+                provisioningReceived: provisioningReceived
+            )
     }
 }

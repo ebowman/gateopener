@@ -32,6 +32,7 @@ public final class AppSettings: @unchecked Sendable {
         static let cachedCameraEndpointId = "ie.boboco.GateOpener.cachedCameraEndpointId"
         static let notifyOnOpenSuccess = "ie.boboco.GateOpener.notifyOnOpenSuccess"
         static let watchProvisioningAppliedAt = "ie.boboco.GateOpener.watchProvisioningAppliedAt"
+        static let watchProvisioningReceived = "ie.boboco.GateOpener.watchProvisioningReceived"
         static let dismissedLastPressId = "ie.boboco.GateOpener.dismissedLastPressId"
         static let automaticUpdateChecksEnabled = "ie.boboco.GateOpener.automaticUpdateChecksEnabled"
         static let lastUpdateCheckDate = "ie.boboco.GateOpener.lastUpdateCheckDate"
@@ -49,7 +50,7 @@ public final class AppSettings: @unchecked Sendable {
             aptId, selectedEndpointId, selectedEndpointName, lastDiscoveryDate, shortcutPreference,
             showOpenConfirmationOverlay, autoShowDoorVideoOnOpen, cachedGates, allowOpenWhileLocked,
             autoStartDoorVideoOnLaunch, cachedCameraEndpointId, notifyOnOpenSuccess,
-            watchProvisioningAppliedAt, dismissedLastPressId,
+            watchProvisioningAppliedAt, watchProvisioningReceived, dismissedLastPressId,
             automaticUpdateChecksEnabled, lastUpdateCheckDate, lastNotifiedUpdateVersion,
         ]
     }
@@ -102,6 +103,14 @@ public final class AppSettings: @unchecked Sendable {
     public var watchProvisioningAppliedAt: Date? {
         get { defaults.object(forKey: Keys.watchProvisioningAppliedAt) as? Date }
         set { defaults.set(newValue, forKey: Keys.watchProvisioningAppliedAt) }
+    }
+
+    /// Whether this watch has applied a provisioning payload from the iPhone,
+    /// which carries the usage-data opt-out; until then nothing is reported.
+    /// Cleared by a sign-out from the phone and by `reset()`.
+    public var watchProvisioningReceived: Bool {
+        get { defaults.bool(forKey: Keys.watchProvisioningReceived) }
+        set { defaults.set(newValue, forKey: Keys.watchProvisioningReceived) }
     }
 
     /// The app version at the previous launch (Mac), used to notice that a new

@@ -27,7 +27,8 @@ struct TelemetryStartPolicyTests {
                 bundleIdentifier: actual,
                 expectedBundleIdentifier: expected,
                 isTestRun: isTestRun,
-                telemetryEnabled: telemetryEnabled
+                telemetryEnabled: telemetryEnabled,
+                provisioningReceived: true
             )
         }
         #expect(decide(expected))

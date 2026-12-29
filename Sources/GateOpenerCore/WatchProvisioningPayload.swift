@@ -164,7 +164,10 @@ public enum WatchProvisioningMessage: Equatable, Sendable {
             settings.aptId = p.aptId
             settings.cachedGates = p.cachedGates
             settings.telemetryEnabled = p.telemetryEnabled
+            // After the opt-out, so nothing sees the marker without it.
+            settings.watchProvisioningReceived = true
         case .signedOut:
+            settings.watchProvisioningReceived = false
             try credentialStore.deleteCredentials()
             try credentialStore.deleteTokens()
             settings.selectedEndpointId = nil

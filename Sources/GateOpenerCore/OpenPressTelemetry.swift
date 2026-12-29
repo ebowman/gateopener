@@ -5,6 +5,16 @@ import Foundation
 // `GateController` (direct presses) and `OpenGateFlow` (intent presses) call it.
 // PRIVACY: closed enum values and bucket labels only.
 
+extension TelemetryOpenSource {
+    /// The source of an `OpenGateIntent` press, told apart only by where it
+    /// runs. On the watch, Siri and the Action button run in the app and count
+    /// as `watch`; the Smart Stack button and control run in the extension.
+    public static func intent(onWatch: Bool, inExtension: Bool) -> TelemetryOpenSource {
+        if onWatch { return inExtension ? .watchComplication : .watch }
+        return inExtension ? .widget : .shortcut
+    }
+}
+
 /// One finished press, exactly what the signal carries.
 public struct FinishedOpenPress: Equatable, Sendable {
     public let source: TelemetryOpenSource
