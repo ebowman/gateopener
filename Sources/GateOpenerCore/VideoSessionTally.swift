@@ -1,6 +1,6 @@
 import Foundation
 
-// Accumulates one video (or, later, call) session and reports it once.
+// Accumulates one video or call session and reports it once.
 // PRIVACY: everything stored and reported is a closed enum value or a time
 // used only to pick a bucket label.
 
@@ -70,6 +70,22 @@ public struct FinishedVideoSession: Equatable, Sendable {
     public let network: TelemetryNetwork
     public let attempt: TelemetryCountBucket
     public let stun: TelemetryStunSource
+    /// Call sessions only: whether inbound / outbound audio packets were seen.
+    public let audioIn: TelemetryFlag
+    public let audioOut: TelemetryFlag
+    public let micPermission: TelemetryMicPermission
+    public let muted: Bool
+
+    /// The `GateOpener.call.session` signal (call sessions only). A call is
+    /// connected, and has video, once its first frame has arrived.
+    public var callSignal: TelemetrySignal {
+        .callSession(
+            connect: firstFrame, end: end.telemetryEnd, errorCategory: end.errorCategory,
+            duration: duration, audioIn: audioIn, audioOut: audioOut,
+            video: firstFrame == nil ? .no : .yes, micPermission: micPermission,
+            muted: muted ? .yes : .no, pair: pair, network: network, cooldownWait: cooldownWait
+        )
+    }
 
     /// The `GateOpener.video.session` signal (view sessions only).
     public var viewSignal: TelemetrySignal {
@@ -103,7 +119,11 @@ public final class VideoSessionTally {
     private var cooldownStartedAt: Date?
     private var cooldownTotal: TimeInterval?
     private var finished = false
-    /// Not part of any signal yet; for the call session signal.
+    private var audioIn: TelemetryFlag = .unknown
+    private var audioOut: TelemetryFlag = .unknown
+    private var micPermission: TelemetryMicPermission = .undetermined
+    private var muted = false
+    /// Not part of any signal.
     public private(set) var wasOfferSent = false
 
     public init(
@@ -155,6 +175,29 @@ public final class VideoSessionTally {
         self.pair = pair
     }
 
+    public func micPermissionKnown(_ permission: TelemetryMicPermission) {
+        guard !finished else { return }
+        micPermission = permission
+    }
+
+    public func micMuted() {
+        guard !finished else { return }
+        muted = true
+    }
+
+    /// One reading of the cumulative audio packet counters; `nil` means that
+    /// counter was not available. A direction stays `unknown` until it has a
+    /// reading, and is `yes` once any reading is above zero.
+    public func audioSampled(packetsReceived: Int?, packetsSent: Int?) {
+        guard !finished else { return }
+        func merged(_ flag: TelemetryFlag, _ count: Int?) -> TelemetryFlag {
+            guard let count, flag != .yes else { return flag }
+            return count > 0 ? .yes : .no
+        }
+        audioIn = merged(audioIn, packetsReceived)
+        audioOut = merged(audioOut, packetsSent)
+    }
+
     public func ended(_ end: VideoSessionEnd) {
         guard !finished else { return }
         // A wait still running when the session ends counts up to now.
@@ -178,7 +221,11 @@ public final class VideoSessionTally {
             pair: pair,
             network: network,
             attempt: TelemetryCountBucket(attempt),
-            stun: stun
+            stun: stun,
+            audioIn: audioIn,
+            audioOut: audioOut,
+            micPermission: micPermission,
+            muted: muted
         ))
     }
 }

@@ -1038,6 +1038,25 @@ async function callModeSelectedPairLineReportsAudioCounters() {
   assert.ok(lastLine().endsWith("framesDecoded=0 audioIn=11 audioOut=13"));
 }
 
+async function callAudioStatsReturnsOnlyNumbersOrNull() {
+  const { context } = loadPage();
+  // Spread: the object comes from the page's own realm.
+  const read = async () => ({ ...(await context.getCallAudioStats()) });
+  assert.deepEqual(await read(), { audioIn: null, audioOut: null });
+
+  const reports = new Map();
+  context.__state.pc = { getStats: async () => reports };
+  assert.deepEqual(await read(), { audioIn: null, audioOut: null });
+
+  reports.set("V", { type: "inbound-rtp", kind: "video", packetsReceived: 99 });
+  reports.set("I", { type: "inbound-rtp", kind: "audio", packetsReceived: 11 });
+  reports.set("O", { type: "outbound-rtp", kind: "audio", packetsSent: 0 });
+  assert.deepEqual(await read(), { audioIn: 11, audioOut: 0 });
+
+  context.__state.pc = { getStats: async () => { throw new Error("closed"); } };
+  assert.deepEqual(await read(), { audioIn: null, audioOut: null });
+}
+
 async function callModeLogsDoorAudioPlayRejection() {
   const { context, pc } = await publishOffer(true, [...OFFER_HEAD, OFFER_SRFLX]);
   context.document.getElementById("a").play = () => {
@@ -1105,6 +1124,7 @@ process.on("exit", () => {
   await callModePublishesFilteredOfferAndLogsIt();
   await callModeLogsCallAudioOnceAtConnected();
   await callModeSelectedPairLineReportsAudioCounters();
+  await callAudioStatsReturnsOnlyNumbersOrNull();
   await callModeLogsDoorAudioPlayRejection();
   completed = true;
   console.log("door-video negotiation tests passed");

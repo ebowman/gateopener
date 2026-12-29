@@ -1107,6 +1107,25 @@ window.getCandidatePairs = async function () {
   }
 };
 
+// Read-only: the cumulative audio RTP packet counts, for Swift. Numbers only;
+// null where there is no peer connection or no such report. Never throws.
+window.getCallAudioStats = async function () {
+  const counts = { audioIn: null, audioOut: null };
+  try {
+    const pc = window.__state.pc;
+    if (!pc) return counts;
+    const stats = await pc.getStats();
+    stats.forEach((report) => {
+      if (report.kind !== 'audio') return;
+      if (report.type === 'inbound-rtp') counts.audioIn = Number(report.packetsReceived) || 0;
+      if (report.type === 'outbound-rtp') counts.audioOut = Number(report.packetsSent) || 0;
+    });
+  } catch (err) {
+    // Unavailable; the nulls say so.
+  }
+  return counts;
+};
+
 // Diagnostics only (bead gateopener-672.27): once `pc.connectionState` first
 // reaches "connected" (see the onconnectionstatechange handler in
 // negotiate() above), polls pc.getStats() every ~2s for the transport's

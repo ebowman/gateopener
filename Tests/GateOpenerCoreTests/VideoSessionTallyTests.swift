@@ -179,3 +179,86 @@ private final class Fixture {
         }
     }
 }
+
+@MainActor
+@Suite struct CallSessionTallyTests {
+    @Test func connectedCallWithAudioBothWays() {
+        let f = Fixture()
+        let tally = f.tally()
+        tally.networkKnown(.cellular)
+        tally.cooldownBegan()
+        f.advance(3)
+        tally.cooldownEnded()
+        f.advance(1)
+        tally.firstFrame()
+        tally.pairSelected(.relay)
+        tally.audioSampled(packetsReceived: 0, packetsSent: 0)
+        tally.audioSampled(packetsReceived: 40, packetsSent: 38)
+        tally.micPermissionKnown(.granted)
+        tally.micMuted()
+        f.advance(28)
+        tally.ended(.failed(.mediaStall))
+
+        #expect(f.reports.first?.callSignal == .callSession(
+            connect: .fourToEight, end: .doorEnded, errorCategory: .none,
+            duration: .overThirty, audioIn: .yes, audioOut: .yes, video: .yes,
+            micPermission: .granted, muted: .yes, pair: .relay, network: .cellular,
+            cooldownWait: .twoToFour
+        ))
+    }
+
+    @Test(arguments: [
+        ([Int?](), TelemetryFlag.unknown),
+        ([nil, nil], .unknown),
+        ([0], .no),
+        ([0, 0], .no),
+        ([0, 7], .yes),
+        ([7], .yes),
+        ([nil, 0], .no),
+        ([7, nil], .yes),
+    ])
+    func audioFlagPerDirection(samples: [Int?], expected: TelemetryFlag) {
+        let f = Fixture()
+        let tally = f.tally()
+        for count in samples { tally.audioSampled(packetsReceived: count, packetsSent: nil) }
+        tally.ended(.userClosed)
+        let other = f.tally()
+        for count in samples { other.audioSampled(packetsReceived: nil, packetsSent: count) }
+        other.ended(.userClosed)
+
+        #expect(f.reports.map(\.audioIn) == [expected, .unknown])
+        #expect(f.reports.map(\.audioOut) == [.unknown, expected])
+    }
+
+    @Test(arguments: [
+        VideoSessionEnd.userClosed, .hardTimeout, .doorEnded, .superseded,
+        .failed(.permissionDenied), .failed(.noFirstFrame), .failed(.signalingFailed), .failed(.other),
+    ])
+    func everyEndCause(_ end: VideoSessionEnd) {
+        let f = Fixture()
+        f.tally().ended(end)
+        let parameters = f.reports.first?.callSignal.parameters
+        #expect(f.reports.first?.callSignal.name == "GateOpener.call.session")
+        #expect(parameters?["end"] == end.telemetryEnd.rawValue)
+        #expect(parameters?["errorCategory"] == end.errorCategory.rawValue)
+        #expect(parameters?["connect"] == "none")
+        #expect(parameters?["video"] == "no")
+        #expect(parameters?["muted"] == "no")
+        #expect(parameters?["audioIn"] == "unknown")
+        #expect(parameters?["audioOut"] == "unknown")
+        #expect(parameters?["micPermission"] == "undetermined")
+    }
+
+    @Test func reportsOnceAndIgnoresLaterCallEvents() {
+        let f = Fixture()
+        let tally = f.tally()
+        tally.ended(.userClosed)
+        tally.micMuted()
+        tally.micPermissionKnown(.denied)
+        tally.audioSampled(packetsReceived: 5, packetsSent: 5)
+        tally.ended(.userClosed)
+        #expect(f.reports.count == 1)
+        #expect(f.reports.first?.muted == false)
+        #expect(f.reports.first?.audioIn == .unknown)
+    }
+}
