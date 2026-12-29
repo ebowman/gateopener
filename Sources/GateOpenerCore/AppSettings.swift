@@ -36,6 +36,8 @@ public final class AppSettings: @unchecked Sendable {
         static let automaticUpdateChecksEnabled = "ie.boboco.GateOpener.automaticUpdateChecksEnabled"
         static let lastUpdateCheckDate = "ie.boboco.GateOpener.lastUpdateCheckDate"
         static let lastNotifiedUpdateVersion = "ie.boboco.GateOpener.lastNotifiedUpdateVersion"
+        /// Deliberately NOT in `all`: the telemetry opt-out survives sign-out.
+        static let telemetryEnabled = "ie.boboco.GateOpener.telemetryEnabled"
 
         /// All keys owned by `AppSettings`. Used by `reset()` so unrelated
         /// UserDefaults keys (e.g. from other parts of the app, or the test
@@ -328,6 +330,20 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: Keys.lastNotifiedUpdateVersion) }
     }
 
+    /// Whether anonymous usage data may be shared. Defaults to `true`; the
+    /// user can opt out. NOT cleared by `reset()`, so signing out never
+    /// silently opts the user back in.
+    public var telemetryEnabled: Bool {
+        get {
+            // Absent key means true (same as `allowOpenWhileLocked`);
+            // do not "simplify" to `defaults.bool(forKey:)`.
+            defaults.object(forKey: Keys.telemetryEnabled) == nil
+                ? true
+                : defaults.bool(forKey: Keys.telemetryEnabled)
+        }
+        set { defaults.set(newValue, forKey: Keys.telemetryEnabled) }
+    }
+
     /// True if and only if a non-empty `selectedEndpointId` is present.
     ///
     /// Deliberately NOT dependent on `aptId` — see the doc comment on
@@ -337,8 +353,9 @@ public final class AppSettings: @unchecked Sendable {
         return !id.isEmpty
     }
 
-    /// Clears every key this class owns (used by "Sign out"). Does not
-    /// touch any UserDefaults key not listed in `Keys.all`.
+    /// Clears every key listed in `Keys.all` (used by "Sign out"), which is
+    /// every key this class owns except `telemetryEnabled`. Does not touch
+    /// any other UserDefaults key.
     public func reset() {
         for key in Keys.all {
             defaults.removeObject(forKey: key)

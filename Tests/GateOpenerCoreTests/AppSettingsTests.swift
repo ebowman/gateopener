@@ -516,4 +516,18 @@ struct AppSettingsTests {
         #expect(settings.lastUpdateCheckDate == nil)
         #expect(settings.lastNotifiedUpdateVersion == nil)
     }
+
+    @Test func telemetryEnabledDefaultsToTrueAndSurvivesReset() {
+        let (defaults, cleanup) = makeSuite()
+        defer { cleanup() }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.telemetryEnabled)
+
+        settings.telemetryEnabled = false
+        settings.reset()
+
+        #expect(!settings.telemetryEnabled)
+        #expect(!AppSettings(defaults: defaults).telemetryEnabled)
+    }
 }
