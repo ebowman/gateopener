@@ -13,6 +13,8 @@ public struct WatchProvisioningPayload: Equatable, Sendable {
     public var aptId: String?
     public var cachedGates: [Endpoint]
     public var issuedAt: Date
+    /// The phone's usage-data opt-out, applied to the watch's settings.
+    public var telemetryEnabled: Bool
 
     public init(
         username: String,
@@ -21,7 +23,8 @@ public struct WatchProvisioningPayload: Equatable, Sendable {
         selectedEndpointName: String?,
         aptId: String?,
         cachedGates: [Endpoint],
-        issuedAt: Date
+        issuedAt: Date,
+        telemetryEnabled: Bool = true
     ) {
         self.username = username
         self.password = password
@@ -30,6 +33,7 @@ public struct WatchProvisioningPayload: Equatable, Sendable {
         self.aptId = aptId
         self.cachedGates = cachedGates
         self.issuedAt = issuedAt
+        self.telemetryEnabled = telemetryEnabled
     }
 }
 
@@ -51,6 +55,7 @@ public enum WatchProvisioningMessage: Equatable, Sendable {
         public static let aptId = "aptId"
         public static let cachedGates = "cachedGates"
         public static let issuedAt = "issuedAt"
+        public static let telemetryEnabled = "telemetryEnabled"
     }
 
     private static let kindProvision = "provision"
@@ -63,7 +68,7 @@ public enum WatchProvisioningMessage: Equatable, Sendable {
         }
     }
 
-    /// Property-list-safe dictionary (String/Int/Data/Date only).
+    /// Property-list-safe dictionary (String/Int/Bool/Data/Date only).
     public func toContext() -> [String: Any] {
         var dict: [String: Any] = [Keys.version: WatchProvisioningPayload.schemaVersion]
         switch self {
@@ -79,13 +84,15 @@ public enum WatchProvisioningMessage: Equatable, Sendable {
             if let v = p.aptId { dict[Keys.aptId] = v }
             dict[Keys.cachedGates] = (try? JSONEncoder().encode(p.cachedGates)) ?? Data()
             dict[Keys.issuedAt] = p.issuedAt
+            dict[Keys.telemetryEnabled] = p.telemetryEnabled
         }
         return dict
     }
 
     /// Returns nil for a missing/unknown version or kind, a missing
     /// issuedAt, or missing username/password on provision. A corrupt
-    /// `cachedGates` blob degrades to `[]`.
+    /// `cachedGates` blob degrades to `[]`. A missing `telemetryEnabled`
+    /// (older phone app) means `true`.
     public static func fromContext(_ dict: [String: Any]) -> WatchProvisioningMessage? {
         guard let version = dict[Keys.version] as? Int,
               version == WatchProvisioningPayload.schemaVersion,
@@ -108,7 +115,8 @@ public enum WatchProvisioningMessage: Equatable, Sendable {
                 selectedEndpointName: dict[Keys.selectedEndpointName] as? String,
                 aptId: dict[Keys.aptId] as? String,
                 cachedGates: gates,
-                issuedAt: issuedAt
+                issuedAt: issuedAt,
+                telemetryEnabled: dict[Keys.telemetryEnabled] as? Bool ?? true
             ))
         default:
             return nil
@@ -132,7 +140,8 @@ public enum WatchProvisioningMessage: Equatable, Sendable {
             selectedEndpointName: settings.selectedEndpointName,
             aptId: settings.aptId,
             cachedGates: settings.cachedGates,
-            issuedAt: now
+            issuedAt: now,
+            telemetryEnabled: settings.telemetryEnabled
         ))
     }
 
@@ -154,6 +163,7 @@ public enum WatchProvisioningMessage: Equatable, Sendable {
             settings.selectedEndpointName = p.selectedEndpointName
             settings.aptId = p.aptId
             settings.cachedGates = p.cachedGates
+            settings.telemetryEnabled = p.telemetryEnabled
         case .signedOut:
             try credentialStore.deleteCredentials()
             try credentialStore.deleteTokens()

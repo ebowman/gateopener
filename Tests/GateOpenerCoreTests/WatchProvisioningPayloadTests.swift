@@ -72,6 +72,43 @@ struct WatchProvisioningPayloadTests {
         #expect(p.username == "u@example.com")
     }
 
+    // REMOVAL: decoding a missing key as false (or failing) breaks an older phone's payload.
+    @Test func missingTelemetryKeyDecodesAsEnabled() {
+        var d = WatchProvisioningMessage.provision(payload(issuedAt: t0)).toContext()
+        d[WatchProvisioningMessage.Keys.telemetryEnabled] = nil
+        guard case .provision(let p)? = WatchProvisioningMessage.fromContext(d) else {
+            Issue.record("expected provision"); return
+        }
+        #expect(p.telemetryEnabled)
+    }
+
+    // REMOVAL: not building, encoding, decoding or applying the opt-out fails this.
+    @Test func optOutTravelsFromPhoneSettingsToWatchSettings() throws {
+        let (phoneDefaults, phoneCleanup) = makeSuite(); defer { phoneCleanup() }
+        let (watchDefaults, watchCleanup) = makeSuite(); defer { watchCleanup() }
+        let phone = AppSettings(defaults: phoneDefaults)
+        let watch = AppSettings(defaults: watchDefaults)
+        let store = MockCredentialStore()
+        try store.saveCredentials(username: "u@example.com", password: "pw")
+
+        for (enabled, at) in [(false, t0), (true, t0.addingTimeInterval(1))] {
+            phone.telemetryEnabled = enabled
+            let sent = try WatchProvisioningMessage.build(settings: phone, credentialStore: store, now: at)
+            let received = try #require(WatchProvisioningMessage.fromContext(sent.toContext()))
+            #expect(try received.apply(to: watch, credentialStore: MockCredentialStore()))
+            #expect(watch.telemetryEnabled == enabled)
+        }
+    }
+
+    // REMOVAL: a tombstone resetting the flag would silently opt the watch back in.
+    @Test func signedOutKeepsTheOptOut() throws {
+        let (defaults, cleanup) = makeSuite(); defer { cleanup() }
+        let s = AppSettings(defaults: defaults)
+        s.telemetryEnabled = false
+        _ = try WatchProvisioningMessage.signedOut(issuedAt: t0).apply(to: s, credentialStore: MockCredentialStore())
+        #expect(!s.telemetryEnabled)
+    }
+
     // REMOVAL: always returning .provision fails; also a non-plist value would fail.
     @Test func toContextOnlyUsesPlistTypes() {
         let d = WatchProvisioningMessage.provision(payload(issuedAt: t0)).toContext()
