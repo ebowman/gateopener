@@ -609,6 +609,60 @@ function primaryAudioCodecName(sdp) {
   return codecs.length ? codecs[0].split("/")[0] : "unknown";
 }
 
+// The one set of mic capture constraints, shared by negotiate() and
+// reacquireMic().
+const MIC_CONSTRAINTS = {
+  audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+};
+
+// Diagnostics only: the system mutes a mic track when something else holds
+// the phone's audio.
+function attachMicTrackListeners(track) {
+  if (!track || !track.addEventListener) return;
+  track.addEventListener("mute", () => diag("mic: track muted"));
+  track.addEventListener("unmute", () => diag("mic: track unmuted"));
+}
+
+// The first audio track of the CURRENT mic stream, or null.
+function currentMicTrack() {
+  const stream = window.__state.micStream;
+  return (stream && stream.getAudioTracks()[0]) || null;
+}
+
+// getUserMedia for reacquireMic(), which must not wait forever while something
+// else holds the audio. A stream that arrives after the deadline is stopped.
+const MIC_REACQUIRE_TIMEOUT_MS = 8000;
+function getMicWithTimeout() {
+  return new Promise((resolve, reject) => {
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      reject({ name: "timeout" });
+    }, MIC_REACQUIRE_TIMEOUT_MS);
+    navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS).then(
+      (stream) => {
+        if (expired) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        clearTimeout(timer);
+        resolve(stream);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+// A reacquired stream not yet swapped in; teardown must stop it too.
+function stopPendingMic() {
+  const stream = window.__state.pendingMicStream;
+  if (stream) stream.getTracks().forEach((track) => track.stop());
+  window.__state.pendingMicStream = null;
+}
+
 // Builds the RTCPeerConnection, wires up ontrack and the recvonly
 // audio+video transceivers (audio first -- the door's answer generation is
 // m-line-order sensitive), creates the offer, and waits for a bounded
@@ -631,9 +685,7 @@ async function negotiate() {
   if (callMode) {
     let micStream = null;
     try {
-      micStream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
+      micStream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
     } catch (err) {
       const name = err && err.name ? err.name : (err && err.message) || String(err);
       diag("mic: error:" + name);
@@ -646,6 +698,8 @@ async function negotiate() {
     }
     window.__state.micStream = micStream;
     diag("mic: label=" + micTrack.label);
+    diag("mic: acquired muted=" + micTrack.muted);
+    attachMicTrackListeners(micTrack);
   }
 
   // Comelit's own STUN server, pre-resolved to an IP and injected by Swift
@@ -681,8 +735,9 @@ async function negotiate() {
       if (callMode && !callAudioLogged) {
         callAudioLogged = true;
         const audioEl = document.getElementById("a");
-        diag("call audio: mic track enabled=" + micTrack.enabled + " muted=" + micTrack.muted +
-          " readyState=" + micTrack.readyState + "; door audio element paused=" +
+        const track = currentMicTrack() || micTrack; // may have been reacquired
+        diag("call audio: mic track enabled=" + track.enabled + " muted=" + track.muted +
+          " readyState=" + track.readyState + "; door audio element paused=" +
           (audioEl ? audioEl.paused : "?") + " readyState=" + (audioEl ? audioEl.readyState : "?"));
       }
     }
@@ -1108,9 +1163,16 @@ window.getCandidatePairs = async function () {
 };
 
 // Read-only: the cumulative audio RTP packet counts, for Swift. Numbers only;
-// null where there is no peer connection or no such report. Never throws.
+// null where there is no peer connection or no such report. micMuted is the
+// current mic track's system mute, null without a mic track. Never throws.
 window.getCallAudioStats = async function () {
-  const counts = { audioIn: null, audioOut: null };
+  const counts = { audioIn: null, audioOut: null, micMuted: null };
+  try {
+    const micTrack = currentMicTrack();
+    if (micTrack) counts.micMuted = !!micTrack.muted;
+  } catch (err) {
+    // Unavailable; the null says so.
+  }
   try {
     const pc = window.__state.pc;
     if (!pc) return counts;
@@ -1170,9 +1232,17 @@ function startSelectedPairPolling(pc) {
           audioOut = report.packetsSent || 0;
         }
       });
-      const audioCounters = window.__CALL_MODE__ === true
+      let audioCounters = window.__CALL_MODE__ === true
         ? " audioIn=" + audioIn + " audioOut=" + audioOut
         : "";
+      // No inbound audio report: say what the remote audio track is doing.
+      if (window.__CALL_MODE__ === true && audioIn === "?") {
+        const receiver = (pc.getReceivers ? pc.getReceivers() : [])
+          .find((r) => r.track && r.track.kind === "audio");
+        audioCounters += receiver
+          ? " audioInTrack=muted:" + receiver.track.muted + "/" + receiver.track.readyState
+          : " audioInTrack=none";
+      }
       diag("selected pair: local(type=" + (local ? local.candidateType : "?") + " family=" + addressFamily(local ? local.address : null) +
         ") remote(type=" + (remote ? remote.candidateType : "?") + " family=" + addressFamily(remote ? remote.address : null) +
         ") state=" + pair.state + " bytesReceived=" + (pair.bytesReceived || 0) +
@@ -1260,6 +1330,7 @@ window.markClosing = function () {
 // session was ever started, or if called more than once.
 window.closeSession = function () {
   stopSelectedPairPolling();
+  stopPendingMic();
   if (window.__state.cancelGathering) {
     window.__state.cancelGathering();
   }
@@ -1296,10 +1367,58 @@ window.setMicEnabled = function (enabled) {
   return true;
 };
 
+// CALL MODE: replaces the outbound mic track with a freshly captured one
+// without renegotiating, keeping the user's mute choice. Returns "ok",
+// "not-muted" (nothing to do), "no-call" or "error:<name>"; never throws.
+window.reacquireMic = async function () {
+  const pc = window.__state.pc;
+  if (window.__CALL_MODE__ !== true || !pc) return "no-call";
+  // The caller's reading may be stale; this one is the authority.
+  const current = currentMicTrack();
+  if (current && current.muted === false) return "not-muted";
+  // True once a hang-up or close landed during an await.
+  const gone = () => window.__state.pc !== pc || pc.connectionState === "closed" ||
+    pc.signalingState === "closed";
+  let newStream = null;
+  try {
+    newStream = await getMicWithTimeout();
+    if (!gone()) window.__state.pendingMicStream = newStream;
+    const newTrack = newStream.getAudioTracks()[0];
+    const oldTrack = currentMicTrack();
+    if (!gone()) {
+      if (!newTrack || !oldTrack) throw { name: "no-track" };
+      const senders = pc.getSenders();
+      const sender = senders.find((s) => s.track === oldTrack) ||
+        senders.find((s) => s.track && s.track.kind === "audio");
+      if (!sender) throw { name: "no-sender" };
+      newTrack.enabled = oldTrack.enabled;
+      await sender.replaceTrack(newTrack);
+    }
+    if (gone()) {
+      newStream.getTracks().forEach((track) => track.stop());
+      return "no-call";
+    }
+    newTrack.enabled = oldTrack.enabled; // may have been toggled meanwhile
+    window.__state.micStream.getTracks().forEach((track) => track.stop());
+    window.__state.micStream = newStream;
+    window.__state.pendingMicStream = null;
+    attachMicTrackListeners(newTrack);
+    diag("mic: reacquired muted=" + newTrack.muted);
+    return "ok";
+  } catch (err) {
+    const name = err && err.name ? err.name : String(err);
+    diag("mic: reacquire failed:" + name);
+    if (newStream) newStream.getTracks().forEach((track) => track.stop());
+    if (window.__state.pendingMicStream === newStream) window.__state.pendingMicStream = null;
+    return "error:" + name;
+  }
+};
+
 // CALL MODE (bead gateopener-1pm.3): explicitly stops the mic track (closeSession
 // above also stops it, but hangUp does so directly too per this bead's brief)
 // and then tears down the session exactly like closeSession().
 window.hangUp = function () {
+  stopPendingMic();
   if (window.__state.micStream) {
     window.__state.micStream.getTracks().forEach((track) => track.stop());
   }

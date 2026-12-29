@@ -1031,30 +1031,160 @@ async function callModeSelectedPairLineReportsAudioCounters() {
   const lastLine = () => context.__diag.filter((line) => line.includes("selected pair: ")).pop();
 
   await poll();
-  assert.ok(lastLine().endsWith("framesDecoded=0 audioIn=? audioOut=?"));
+  assert.ok(lastLine().endsWith("framesDecoded=0 audioIn=? audioOut=? audioInTrack=none"));
   reports.set("I", { type: "inbound-rtp", kind: "audio", packetsReceived: 11 });
   reports.set("O", { type: "outbound-rtp", kind: "audio", packetsSent: 13 });
   await poll();
   assert.ok(lastLine().endsWith("framesDecoded=0 audioIn=11 audioOut=13"));
 }
 
+async function callModeSelectedPairLineReportsRemoteTrackWhenNoInboundAudio() {
+  const { context } = loadPage();
+  context.__CALL_MODE__ = true;
+  let poll;
+  context.setInterval = (callback) => { poll = callback; return 1; };
+  const reports = new Map([
+    ["T", { type: "transport", selectedCandidatePairId: "P" }],
+    ["P", { type: "candidate-pair", state: "succeeded", bytesReceived: 7 }],
+  ]);
+  context.startSelectedPairPolling({
+    getStats: async () => reports,
+    getReceivers: () => [
+      { track: { kind: "video" } },
+      { track: { kind: "audio", muted: true, readyState: "live" } },
+    ],
+  });
+  await poll();
+  assert.ok(context.__diag.pop().endsWith("audioIn=? audioOut=? audioInTrack=muted:true/live"));
+}
+
+// A mic track with real listeners, so mute/unmute can be fired.
+function makeEventedMicTrack(label) {
+  const listeners = {};
+  return Object.assign(makeFakeMicTrack(label), {
+    addEventListener(name, callback) { listeners[name] = callback; },
+    fire(name) { listeners[name](); },
+  });
+}
+
+const diagCount = (context, suffix) => context.__diag.filter((line) => line.endsWith(suffix)).length;
+
+// A connected call whose page has one sender carrying the first mic track.
+async function startCall() {
+  const first = makeEventedMicTrack("first");
+  const second = makeEventedMicTrack("second");
+  const queue = [first, second];
+  let failure = null;
+  let held = null;
+  const { context, clock } = loadPage({
+    getUserMedia: async () => {
+      if (failure) throw failure;
+      if (held && queue.length === 1) await held;
+      return makeFakeMicStream(queue.shift());
+    },
+  });
+  FakePeerConnection.initialGatheringState = "complete";
+  FakePeerConnection.initialSdp = makeAnswer([...OFFER_HEAD, OFFER_SRFLX]);
+  context.__CALL_MODE__ = true;
+  await context.startNegotiation();
+  const pc = FakePeerConnection.instances[0];
+  const sender = {
+    track: first,
+    async replaceTrack(track) { this.track = track; },
+  };
+  pc.getSenders = () => [sender];
+  first.muted = true; // the system has taken the audio
+  // Holds the reacquire's getUserMedia until the returned function is called.
+  const hold = () => {
+    let release;
+    held = new Promise((resolve) => { release = resolve; });
+    return release;
+  };
+  return { context, clock, pc, sender, first, second, hold, fail: (error) => { failure = error; } };
+}
+
+async function micTrackMuteEventsAreLogged() {
+  const { context, first } = await startCall();
+  assert.equal(diagCount(context, "mic: acquired muted=false"), 1);
+  first.fire("mute");
+  first.fire("unmute");
+  assert.equal(diagCount(context, "mic: track muted"), 1);
+  assert.equal(diagCount(context, "mic: track unmuted"), 1);
+}
+
+async function reacquireMicSwapsTheTrackAndKeepsTheMuteChoice() {
+  const { context, sender, first, second } = await startCall();
+  context.setMicEnabled(false);
+  assert.equal(await context.reacquireMic(), "ok");
+  assert.equal(sender.track, second);
+  assert.equal(second.enabled, false);
+  assert.equal(first.stopped, true);
+  assert.equal(second.stopped, false);
+  assert.equal(diagCount(context, "mic: reacquired muted=false"), 1);
+  second.fire("mute");
+  assert.equal(diagCount(context, "mic: track muted"), 1);
+  context.setMicEnabled(true);
+  assert.equal(second.enabled, true);
+  context.hangUp();
+  assert.equal(second.stopped, true);
+  assert.equal(context.__state.micStream, null);
+}
+
+async function reacquireMicFailuresKeepTheOldStream() {
+  const call = await startCall();
+  const stream = call.context.__state.micStream;
+  call.sender.replaceTrack = async () => { throw Object.assign(new Error("x"), { name: "InvalidStateError" }); };
+  assert.equal(await call.context.reacquireMic(), "error:InvalidStateError");
+  assert.equal(call.second.stopped, true);
+  assert.equal(call.first.stopped, false);
+  assert.equal(call.context.__state.micStream, stream);
+
+  call.fail(Object.assign(new Error("no"), { name: "NotReadableError" }));
+  assert.equal(await call.context.reacquireMic(), "error:NotReadableError");
+  assert.equal(call.context.__state.micStream, stream);
+  assert.equal(diagCount(call.context, "mic: reacquire failed:NotReadableError"), 1);
+}
+
+async function reacquireMicOutsideACallOrAcrossHangUpLeavesNoMic() {
+  assert.equal(await loadPage().context.reacquireMic(), "no-call");
+  const idle = loadPage().context;
+  idle.__CALL_MODE__ = true;
+  assert.equal(await idle.reacquireMic(), "no-call");
+
+  const { context, second } = await startCall();
+  const pending = context.reacquireMic();
+  context.hangUp();
+  assert.equal(await pending, "no-call");
+  assert.equal(second.stopped, true);
+  assert.equal(context.__state.micStream, null);
+}
+
 async function callAudioStatsReturnsOnlyNumbersOrNull() {
   const { context } = loadPage();
   // Spread: the object comes from the page's own realm.
   const read = async () => ({ ...(await context.getCallAudioStats()) });
-  assert.deepEqual(await read(), { audioIn: null, audioOut: null });
+  assert.deepEqual(await read(), { audioIn: null, audioOut: null, micMuted: null });
 
   const reports = new Map();
   context.__state.pc = { getStats: async () => reports };
-  assert.deepEqual(await read(), { audioIn: null, audioOut: null });
+  assert.deepEqual(await read(), { audioIn: null, audioOut: null, micMuted: null });
 
   reports.set("V", { type: "inbound-rtp", kind: "video", packetsReceived: 99 });
   reports.set("I", { type: "inbound-rtp", kind: "audio", packetsReceived: 11 });
   reports.set("O", { type: "outbound-rtp", kind: "audio", packetsSent: 0 });
-  assert.deepEqual(await read(), { audioIn: 11, audioOut: 0 });
+  assert.deepEqual(await read(), { audioIn: 11, audioOut: 0, micMuted: null });
+
+  // micMuted follows the CURRENT mic track.
+  const track = makeFakeMicTrack();
+  context.__state.micStream = makeFakeMicStream(track);
+  assert.deepEqual(await read(), { audioIn: 11, audioOut: 0, micMuted: false });
+  track.muted = true;
+  assert.deepEqual(await read(), { audioIn: 11, audioOut: 0, micMuted: true });
 
   context.__state.pc = { getStats: async () => { throw new Error("closed"); } };
-  assert.deepEqual(await read(), { audioIn: null, audioOut: null });
+  assert.deepEqual(await read(), { audioIn: null, audioOut: null, micMuted: true });
+  context.__state.micStream = { getAudioTracks: () => { throw new Error("gone"); } };
+  assert.deepEqual(await read(), { audioIn: null, audioOut: null, micMuted: null });
 }
 
 async function callModeLogsDoorAudioPlayRejection() {
@@ -1067,6 +1197,56 @@ async function callModeLogsDoorAudioPlayRejection() {
   pc.ontrack({ track: { kind: "audio", id: "t" }, streams: [{}] });
   for (let i = 0; i < 10; i++) await Promise.resolve();
   assert.ok(context.__diag.some((line) => line.endsWith("door audio play failed: NotAllowedError")));
+}
+
+async function flush() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+async function reacquireMicLeavesAnUnmutedTrackAlone() {
+  const { context, sender, first, second } = await startCall();
+  first.muted = false;
+  const stream = context.__state.micStream;
+  assert.equal(await context.reacquireMic(), "not-muted");
+  assert.equal(context.__state.micStream, stream);
+  assert.equal(sender.track, first);
+  assert.equal(first.stopped, false);
+  assert.equal(second.stopped, false);
+}
+
+async function hangUpWhileReplaceTrackNeverSettlesStopsTheNewTrack() {
+  for (const teardown of ["hangUp", "closeSession"]) {
+    const { context, sender, second } = await startCall();
+    sender.replaceTrack = () => new Promise(() => {});
+    context.reacquireMic();
+    await flush();
+    assert.equal(second.stopped, false);
+    context[teardown]();
+    assert.equal(second.stopped, true);
+    assert.equal(context.__state.pendingMicStream, null);
+  }
+}
+
+async function reacquireMicTimesOutAndStopsALateStream() {
+  const { context, clock, sender, first, second, hold } = await startCall();
+  const release = hold();
+  const stream = context.__state.micStream;
+  let result = null;
+  context.reacquireMic().then((value) => { result = value; });
+  await flush();
+  clock.advance(7999);
+  await flush();
+  assert.equal(result, null);
+  clock.advance(1);
+  await flush();
+  assert.equal(result, "error:timeout");
+  release();
+  await flush();
+  assert.equal(second.stopped, true);
+  assert.equal(sender.track, first);
+  assert.equal(first.stopped, false);
+  assert.equal(context.__state.micStream, stream);
+  assert.equal(clock.timers.size, 0);
 }
 
 // A test awaiting a promise that never settles would otherwise let node exit 0
@@ -1124,6 +1304,14 @@ process.on("exit", () => {
   await callModePublishesFilteredOfferAndLogsIt();
   await callModeLogsCallAudioOnceAtConnected();
   await callModeSelectedPairLineReportsAudioCounters();
+  await callModeSelectedPairLineReportsRemoteTrackWhenNoInboundAudio();
+  await micTrackMuteEventsAreLogged();
+  await reacquireMicSwapsTheTrackAndKeepsTheMuteChoice();
+  await reacquireMicFailuresKeepTheOldStream();
+  await reacquireMicOutsideACallOrAcrossHangUpLeavesNoMic();
+  await reacquireMicLeavesAnUnmutedTrackAlone();
+  await hangUpWhileReplaceTrackNeverSettlesStopsTheNewTrack();
+  await reacquireMicTimesOutAndStopsALateStream();
   await callAudioStatsReturnsOnlyNumbersOrNull();
   await callModeLogsDoorAudioPlayRejection();
   completed = true;
