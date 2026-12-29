@@ -626,7 +626,7 @@ struct MainView: View {
             lightImpactGenerator.impactOccurred()
             doorVideoCoordinator.startCall()
         } label: {
-            Image(systemName: "mic.fill")
+            Image(systemName: "phone.fill")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.white)
                 .frame(width: 44, height: 44)
@@ -834,7 +834,7 @@ struct MainView: View {
                         lightImpactGenerator.impactOccurred()
                         doorVideoCoordinator.startCall()
                     } label: {
-                        Label("Talk", systemImage: "mic.fill")
+                        Label("Talk", systemImage: "phone.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(Color.white)
                             .padding(.horizontal, 16)
