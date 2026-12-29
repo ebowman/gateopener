@@ -58,6 +58,13 @@ final class GateControllerObservable {
     /// verification modes), so callers cannot start it there.
     var updateScheduler: AutomaticUpdateScheduler?
 
+    /// The only route for telemetry signals, set once by `AppDelegate`.
+    var telemetryRecorder: TelemetryRecorder?
+
+    /// The sink behind `telemetryRecorder`, set once by `AppDelegate`. Call
+    /// `startIfAllowed()` after the opt-out setting is turned on.
+    var telemetry: DeferredTelemetrySink?
+
     init(controller: GateController) {
         self.controller = controller
         self.state = controller.state

@@ -12,11 +12,16 @@ let package = Package(
         .executable(name: "GateOpener", targets: ["GateOpener"]),
         .library(name: "GateOpenerCore", targets: ["GateOpenerCore"])
     ],
-    dependencies: [],
+    dependencies: [
+        .package(url: "https://github.com/TelemetryDeck/SwiftSDK", from: "2.14.3")
+    ],
     targets: [
         .executableTarget(
             name: "GateOpener",
-            dependencies: ["GateOpenerCore"]
+            dependencies: [
+                "GateOpenerCore",
+                .product(name: "TelemetryDeck", package: "SwiftSDK")
+            ]
         ),
         .target(
             name: "GateOpenerCore"

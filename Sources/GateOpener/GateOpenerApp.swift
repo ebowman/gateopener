@@ -118,6 +118,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.observable = observable
         GateControllerObservable.appShared = observable
 
+        // Drops every signal until `startIfAllowed()` (end of this method, or
+        // later when the user opts back in) initialises the SDK.
+        let telemetrySettings: AppSettings = self.appSettings
+        let telemetry = TelemetryDeckSink.makeDeferred(settings: telemetrySettings)
+        observable.telemetry = telemetry
+        observable.telemetryRecorder = TelemetryRecorder(
+            sink: telemetry,
+            isEnabled: { telemetrySettings.telemetryEnabled }
+        )
+
         // "View door" (bead gateopener-12h.5): only constructed when the
         // real (non-mock) dependency graph produced concrete
         // TokenManager/GateClient instances — DoorVideoSession requires
@@ -253,6 +263,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if ProcessInfo.processInfo.environment["GATEOPENER_MOCK_SELFTEST"] == "1" {
             runSelfTestAndExit()
         }
+
+        telemetry.startIfAllowed()
 
         // Last, so nothing on the launch path waits on it. The scheduler is
         // created even with the setting off, so Settings can start it.
