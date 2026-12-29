@@ -33,6 +33,11 @@ runs, and it never contacts the real service or opens a real gate.
 `GATEOPENER_MOCK` and `GATEOPENER_MOCK_SELFTEST` are the load-bearing
 variables).
 
+The iOS and Apple Watch apps are developed in a separate private repository
+and distributed through TestFlight and the App Store. This repository contains
+the macOS app and the shared core library. iOS app code up to commit 34d344b
+remains in this repository's history under the MIT license.
+
 ## Testing the update check
 
 Automatic checks run only from an app bundle, and not in mock, self-test or

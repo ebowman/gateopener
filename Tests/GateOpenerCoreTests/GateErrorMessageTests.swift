@@ -10,7 +10,7 @@ private struct WeirdError: Error {}
 //
 // This is the canonical mapping used by the macOS app
 // (`Sources/GateOpener/SettingsView.swift`), the iOS Settings screen's
-// lock-screen-accessibility toggle (`iOS/App/SettingsView.swift`), and
+// lock-screen-accessibility toggle (`iOS/App/SettingsView.swift` (private gateopener-ios repo)), and
 // `GateController.shortMessage(for:)` (a one-line forwarder, covered by its
 // own smoke test in `GateControllerTests.swift`).
 
@@ -198,7 +198,7 @@ private struct WeirdError: Error {}
 
 // MARK: - GateErrorMessage.signIn(for:)
 //
-// The sign-in-specific mapping used by `iOS/App/SignInView.swift`.
+// The sign-in-specific mapping used by `iOS/App/SignInView.swift` (private gateopener-ios repo).
 // Deliberately different wording from `short(for:)` above for several
 // cases (nothing is being "opened" yet on the sign-in screen).
 

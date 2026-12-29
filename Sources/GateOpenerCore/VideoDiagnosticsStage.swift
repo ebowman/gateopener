@@ -14,7 +14,7 @@ import Foundation
 /// `diagnostics.append(...)` and mirroring to `Self.logger.notice(...)`.
 ///
 /// Wording is deliberately kept close to the iOS reference
-/// (`iOS/App/Video/DoorVideoSession.swift`) where the two platforms record
+/// (`iOS/App/Video/DoorVideoSession.swift` (private gateopener-ios repo)) where the two platforms record
 /// the same event, so a merged/compared log from both platforms reads
 /// consistently — see e.g. "rtc/offer attempt N/M ..." and "terminal
 /// reason: ...".

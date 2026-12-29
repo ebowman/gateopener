@@ -119,6 +119,15 @@ Key ones: `comelit-video-solved-2026-08-25-the-door` (the fingerprinting conclus
 testing against the hardware, check `../comelit`'s memories first — it has very likely already
 been tested there, and repeating a failed approach costs hours.
 
+## iOS and watch apps
+
+The iOS and watch apps live in `../gateopener-ios` (private), which pins this repo
+as its `core` submodule. Check any change to the GateOpenerCore public API,
+`Resources/door-video.html`, `Resources/mic-probe.js` or `VERSION` against that repo:
+there, run `make core-local CORE_BRANCH=<branch>` to point `core` at the local
+commit, then `make ios-build` / `make ios-test`. Beads for iOS work are still
+tracked here, but must not contain anything private: `.beads/issues.jsonl` is public.
+
 ## Build & Test
 
 _Add your build and test commands here_

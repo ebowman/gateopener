@@ -1,7 +1,7 @@
 import Foundation
 
 /// Orchestrates a single "open the gate" attempt on behalf of `OpenGateIntent`
-/// (`iOS/Shared/OpenGateIntent.swift`), extracted into `GateOpenerCore` (a
+/// (`iOS/Shared/OpenGateIntent.swift` (private gateopener-ios repo)), extracted into `GateOpenerCore` (a
 /// plain, Foundation-only type) so `swift test` can exercise the ENTIRE
 /// intent flow — including the timeout race — without any dependency on
 /// `AppIntents`/`WidgetKit`, neither of which this target may import.

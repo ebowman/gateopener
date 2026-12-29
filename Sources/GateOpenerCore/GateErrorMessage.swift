@@ -6,7 +6,7 @@ import Security
 /// form error, a lock-screen dialog). Both `short(for:)` and `signIn(for:)`
 /// share the keychain-interaction and network branches below; the only
 /// difference between them is wording for the sign-in-specific context
-/// (`iOS/App/SignInView.swift`), where nothing is being "opened" yet.
+/// (`iOS/App/SignInView.swift` (private gateopener-ios repo)), where nothing is being "opened" yet.
 ///
 /// Structurally, neither function ever interpolates the underlying error's
 /// associated values into the returned string — never a raw `Error`
@@ -17,7 +17,7 @@ public enum GateErrorMessage {
     /// summarized as "the gate could not be opened/refreshed/updated" —
     /// the macOS app (`Sources/GateOpener/SettingsView.swift`), the iOS
     /// Settings screen's lock-screen-accessibility toggle
-    /// (`iOS/App/SettingsView.swift`), and `GateController.shortMessage(for:)`
+    /// (`iOS/App/SettingsView.swift` (private gateopener-ios repo)), and `GateController.shortMessage(for:)`
     /// (kept as a one-line forwarder to this function so its existing
     /// tests keep passing).
     public static func short(for error: Error) -> String {
@@ -87,7 +87,7 @@ public enum GateErrorMessage {
         return "Could not reach the gate"
     }
 
-    /// The sign-in-specific mapping used by `iOS/App/SignInView.swift`.
+    /// The sign-in-specific mapping used by `iOS/App/SignInView.swift` (private gateopener-ios repo).
     /// Deliberately does NOT match `short(for:)` verbatim: the wording here
     /// is tailored to the sign-in context.
     public static func signIn(for error: Error) -> String {

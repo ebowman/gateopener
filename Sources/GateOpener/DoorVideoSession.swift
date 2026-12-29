@@ -1168,7 +1168,7 @@ extension DoorVideoSession: OverlayShowHideResponding {
 
 /// Receives "diag" messages on behalf of a `DoorVideoSession` without the
 /// session itself being retained by `WKUserContentController` — mirrors
-/// `iOS/App/Video/DoorVideoSession.swift`'s `DiagScriptMessageForwarder`
+/// `DiagScriptMessageForwarder` in `iOS/App/Video/DoorVideoSession.swift` (private gateopener-ios repo)
 /// exactly, including the weak `target` reference (see `DoorVideoSession.
 /// init`'s doc comment for why `add(_:name:)` is never given `self`
 /// directly).

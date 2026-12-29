@@ -107,6 +107,7 @@ ICON_NAME="AppIcon"
 OVERLAY_VIDEO="${REPO_ROOT}/Resources/gate-open.mp4"
 OVERLAY_VIDEO_NAME="gate-open.mp4"
 
+# The private iOS app also reads door-video.html and mic-probe.js from Resources/ (via its `core` submodule): these paths are an interface.
 DOOR_VIDEO_PAGE="${REPO_ROOT}/Resources/door-video.html"
 DOOR_VIDEO_PAGE_NAME="door-video.html"
 
