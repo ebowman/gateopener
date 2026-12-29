@@ -214,6 +214,7 @@ private final class Fixture {
         ([0, 0], .no),
         ([0, 7], .yes),
         ([7], .yes),
+        ([7, 0], .yes),
         ([nil, 0], .no),
         ([7, nil], .yes),
     ])

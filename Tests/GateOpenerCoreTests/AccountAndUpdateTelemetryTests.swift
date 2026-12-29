@@ -72,8 +72,31 @@ struct SignInTelemetryTests {
         #expect(sink.signals == [.signIn(outcome: .cancelled, errorCategory: .none)])
     }
 
+    @Test(arguments: [true, false])
+    func cancelledRequestIsNotAFailure(wrapped: Bool) async {
+        let tokens = MockTokenResolving()
+        tokens.result = .failure(
+            wrapped
+                ? ComelitError.network("cancelled", code: NSURLErrorCancelled)
+                : URLError(.cancelled)
+        )
+        let (sink, controller) = makeController(tokens: tokens)
+        await #expect(throws: (any Error).self) {
+            try await controller.performFirstTimeSetup(username: "u", password: "p")
+        }
+        #expect(sink.signals == [.signIn(outcome: .cancelled, errorCategory: .none)])
+    }
+
+    /// Non-default settings, so a reset routed through a recording setter
+    /// would add a `settingsChanged` signal.
     @Test func userSignOutRecordsReasonUser() {
-        let (sink, controller) = makeController()
+        let settings = makeSettings()
+        settings.shortcutPreference = .custom(.defaultChord)
+        settings.automaticUpdateChecksEnabled = false
+        settings.showOpenConfirmationOverlay = false
+        settings.autoShowDoorVideoOnOpen = false
+        settings.notifyOnOpenSuccess = false
+        let (sink, controller) = makeController(settings: settings)
         controller.signOut()
         #expect(sink.signals == [.signOut(reason: .user)])
     }
@@ -128,6 +151,16 @@ struct UpdateInstallTelemetryTests {
         recorder.recordLaunch(version: version, settings: settings)
         recorder.recordLaunch(version: version, settings: settings)
         #expect(sink.signals == [.updateInstall(outcome: .installed)])
+    }
+
+    @Test func versionIsStoredWhileOptedOut() {
+        let sink = FakeSink()
+        let recorder = TelemetryRecorder(sink: sink, isEnabled: { false })
+        let settings = makeSettings()
+        settings.lastLaunchedVersion = "1.0.0"
+        recorder.recordLaunch(version: "1.1.0", settings: settings)
+        #expect(settings.lastLaunchedVersion == "1.1.0")
+        #expect(sink.signals.isEmpty)
     }
 
     @Test func unknownVersionIsIgnored() {

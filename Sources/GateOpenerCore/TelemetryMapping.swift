@@ -62,9 +62,8 @@ public enum TelemetryMapping {
     /// The category of an error that ended a sign-in attempt. A cancellation
     /// is not an error (`.none`). Associated strings are never read.
     public static func errorCategory(forSignInError error: any Error) -> TelemetryErrorCategory {
+        if isCancellation(error) { return .none }
         switch error {
-        case is CancellationError:
-            return .none
         case let error as GateClientError:
             switch error {
             case .noEndpointsFound, .noGateFound:
@@ -72,6 +71,21 @@ public enum TelemetryMapping {
             }
         default:
             return errorCategory(forOpenError: error)
+        }
+    }
+
+    /// True for task cancellation, including a cancelled URLSession request
+    /// (`NSURLErrorCancelled`), bare or wrapped in `ComelitError.network`.
+    public static func isCancellation(_ error: any Error) -> Bool {
+        switch error {
+        case is CancellationError:
+            return true
+        case ComelitError.network(_, let code):
+            return code == NSURLErrorCancelled
+        case let error as URLError:
+            return error.code == .cancelled
+        default:
+            return false
         }
     }
 

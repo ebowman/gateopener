@@ -256,6 +256,48 @@ private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation =
         #expect(sink.presses.map(\.outcome) == [.cancelled])
     }
 
+    /// The press is already past its deadline, so no attempt is made.
+    @Test func flowDeadlineIsATimeoutFailure() async {
+        let sink = Sink()
+        let now = Date(timeIntervalSince1970: 100)
+        let outcome = await OpenGateFlow().run(
+            currentState: .idle,
+            gateName: nil,
+            isReachable: true,
+            open: { .succeeded(at: now) },
+            snapshot: WidgetSnapshotStore(defaults: UserDefaults(suiteName: "press-\(UUID().uuidString)")!),
+            reloadTimelines: {},
+            sleep: { _ in },
+            now: { now },
+            pressStartedAt: now.addingTimeInterval(-60),
+            press: OpenPressTally(source: .widget, report: sink.report)
+        )
+        #expect(outcome == .timedOut)
+        #expect(sink.presses.map(\.outcome) == [.failure])
+        #expect(sink.presses.map(\.errorCategory) == [.timeout])
+        #expect(sink.presses.map(\.attempts) == [.zero])
+    }
+
+    /// Signing out cancels the open's task, but the press reports what the
+    /// open itself then did: never `.cancelled`.
+    @Test(arguments: [
+        (OpenAttemptOutcome.success(status: 202), TelemetryOutcome.success),
+        (.httpFailure(status: 500), .failure),
+        (.transportFailure(urlErrorCode: NSURLErrorCancelled), .failure),
+    ])
+    func signOutDuringAnOpenReportsTheOpensResult(result: OpenAttemptOutcome, expected: TelemetryOutcome) async {
+        let sink = Sink()
+        let gate = ScriptedGate([[result]], hold: true)
+        let controller = makeController(gate, sink: sink)
+        let open = Task { await controller.openGate(source: .macMenu) }
+        await waitUntil { gate.isHeld }
+        controller.signOut()
+        #expect(sink.presses.isEmpty)
+        gate.releaseOpen()
+        await open.value
+        #expect(sink.presses.map(\.outcome) == [expected])
+    }
+
     @Test func offlineFlowBeforeAnyRequest() async {
         let sink = Sink()
         await runFlow(makeController(ScriptedGate([]), sink: sink), sink: sink, reachable: false)
@@ -368,6 +410,25 @@ private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation =
         try lines.write(to: url)
         // The tampered value drops its line; an unknown key is not carried over.
         #expect(drain(OpenPressQueue(fileURL: url)) == [press().signal])
+    }
+
+    @Test func contendedAppendDropsTheEntryWithoutWaiting() {
+        let queue = OpenPressQueue(fileURL: url)
+        queue.append(press(.widget))
+        let fd = open(url.path, O_RDWR)
+        #expect(fd >= 0)
+        #expect(flock(fd, LOCK_EX) == 0)
+        let returned = DispatchSemaphore(value: 0)
+        let late = press(.shortcut)
+        DispatchQueue.global().async {
+            queue.append(late)
+            returned.signal()
+        }
+        // Bounded: a blocking append fails here, then finishes on unlock.
+        #expect(returned.wait(timeout: .now() + 5) == .success)
+        flock(fd, LOCK_UN)
+        close(fd)
+        #expect(drain(queue) == [press(.widget).signal])
     }
 
     @Test func optedOutDiscardsWithoutSending() {

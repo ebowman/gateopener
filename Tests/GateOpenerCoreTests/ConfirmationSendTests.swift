@@ -400,3 +400,38 @@ private final class PressSink: @unchecked Sendable {
     #expect(script.requestCount == 2)
     #expect(sink.presses.map(\.attempts) == [.one])
 }
+
+/// In the flow the press finishes after the notification, so a confirmation
+/// sent during it would show in the attempts if it were counted.
+@MainActor
+@Test func confirmationSentBeforeAFlowPressFinishesIsNotCounted() async {
+    let script = RequestScript(statuses: [202, 202])
+    let (tokenManager, _) = makeSeededTokenManager()
+    let client = GateClient(
+        session: makeSequencedSession(script: script),
+        tokenManager: tokenManager,
+        retryPolicy: .noDelay(confirmationSends: 1)
+    )
+    let sink = PressSink()
+    let sentBeforeFinish = EnteredFlag()
+    _ = await OpenGateFlow().run(
+        currentState: .idle,
+        gateName: nil,
+        isReachable: true,
+        open: {
+            do { try await client.open(endpointId: gateId) } catch { return .failed(message: "x") }
+            return .succeeded(at: Date())
+        },
+        snapshot: WidgetSnapshotStore(defaults: UserDefaults(suiteName: "confirm-\(UUID().uuidString)")!),
+        reloadTimelines: {},
+        // Longer than the work it bounds, so the notification always wins.
+        sleep: { _ in try await Task.sleep(for: .seconds(5)) },
+        onFinished: { _ in
+            await settle(client)
+            if script.requestCount == 2 && sink.presses.isEmpty { sentBeforeFinish.increment() }
+        },
+        press: OpenPressTally(source: .widget, report: sink.report)
+    )
+    #expect(sentBeforeFinish.value == 1)
+    #expect(sink.presses.map(\.attempts) == [.one])
+}
