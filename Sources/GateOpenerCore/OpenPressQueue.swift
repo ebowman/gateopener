@@ -21,8 +21,10 @@ public struct OpenPressQueue: Sendable {
         self.capacity = capacity
     }
 
+    /// Never waits: if another process holds the file, the entry is dropped,
+    /// so that telemetry cannot delay an intent.
     public func append(_ press: FinishedOpenPress) {
-        withLockedFile { presses in
+        withLockedFile(wait: false) { presses in
             presses.append(press)
             presses = Array(presses.suffix(capacity))
         }
@@ -32,7 +34,7 @@ public struct OpenPressQueue: Sendable {
     /// false the presses are discarded unsent.
     public func drain(into recorder: TelemetryRecorder, isOptedIn: Bool) {
         var drained: [FinishedOpenPress] = []
-        withLockedFile { presses in
+        withLockedFile(wait: true) { presses in
             drained = presses
             presses = []
         }
@@ -41,12 +43,13 @@ public struct OpenPressQueue: Sendable {
     }
 
     /// Read-modify-write under an exclusive `flock`, shared by app and
-    /// extension. Creates the file if it is missing.
-    private func withLockedFile(_ body: (inout [FinishedOpenPress]) -> Void) {
+    /// extension. Creates the file if it is missing. With `wait` false, does
+    /// nothing when the lock is taken.
+    private func withLockedFile(wait: Bool, _ body: (inout [FinishedOpenPress]) -> Void) {
         let fd = fileURL.path.withCString { open($0, O_RDWR | O_CREAT, 0o644) }
         guard fd >= 0 else { return }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        guard flock(fd, LOCK_EX) == 0 else { return }
+        guard flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB) == 0 else { return }
         defer { flock(fd, LOCK_UN) }
 
         let data = (try? handle.readToEnd()) ?? Data()

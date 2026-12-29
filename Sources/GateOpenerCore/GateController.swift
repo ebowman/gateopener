@@ -585,7 +585,7 @@ public final class GateController {
             try await signIn(username: username, password: password)
         } catch {
             telemetryRecorder?.record(.signIn(
-                outcome: error is CancellationError ? .cancelled : .failure,
+                outcome: TelemetryMapping.isCancellation(error) ? .cancelled : .failure,
                 errorCategory: TelemetryMapping.errorCategory(forSignInError: error)
             ))
             throw error

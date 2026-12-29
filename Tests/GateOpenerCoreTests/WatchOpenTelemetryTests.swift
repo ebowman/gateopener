@@ -10,6 +10,9 @@ struct WatchOpenTelemetryTests {
         private let lock = NSLock()
         private var storage: [TelemetrySignal] = []
         private var starts = 0
+        private var stops = 0
+        var stopped: Int { lock.withLock { stops } }
+        func stop() { lock.withLock { stops += 1 } }
         var signals: [TelemetrySignal] { lock.withLock { storage } }
         var made: Int { lock.withLock { starts } }
         func noteMade() { lock.withLock { starts += 1 } }
@@ -146,7 +149,9 @@ struct WatchOpenTelemetryTests {
         watch.receive(Self.provision(at: 1))
         let controller = watch.controller()
         await controller.openGate(source: .watch)
+        #expect(watch.fake.stopped == 0)
         watch.receive(Self.provision(at: 2, telemetryEnabled: false))
+        #expect(watch.fake.stopped == 1)
         await controller.openGate(source: .watch)
         #expect(watch.fake.signals.count == 1)
     }

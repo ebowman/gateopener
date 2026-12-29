@@ -345,8 +345,8 @@ public struct OpenGateFlow: Sendable {
             await Self.boundedAwait(bound: notificationBound, sleep: sleep) { await onFinished(outcome) }
         }
 
-        // Telemetry last: the extension's reporter takes a blocking file
-        // lock, which must not delay the snapshot, journal or notification.
+        // Telemetry last: the extension's reporter does file I/O, which must
+        // not delay the snapshot, journal or notification.
         switch outcome {
         case .opened: press?.finish(.success, endedAt: endedAt)
         case .failed: press?.finish(.failure, errorCategory: gaveUpOffline ? .offline : nil, endedAt: endedAt)
