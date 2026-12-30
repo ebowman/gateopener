@@ -690,7 +690,7 @@ private func waitUntil(_ predicate: () -> Bool, maxYields: Int = 500) async {
     }
 }
 
-/// Polls `predicate` against a 2s wall-clock deadline rather than a fixed
+/// Polls `predicate` against a wall-clock deadline rather than a fixed
 /// `Task.yield()` iteration count (mirrors
 /// `GateControllerObservableTests.waitUntilDeadline`, added for the same
 /// reason in bead gateopener-41m.23). Used together with a latched
@@ -702,7 +702,9 @@ private func waitUntil(_ predicate: () -> Bool, maxYields: Int = 500) async {
 /// observes the terminal state it raced past.
 @MainActor
 private func waitUntilDeadline(_ predicate: () -> Bool) async {
-    let deadline = Date().addingTimeInterval(2)
+    // Hang guard only (callers assert state, not speed): 2s was missed on a
+    // loaded machine (gateopener-db8).
+    let deadline = Date().addingTimeInterval(30)
     while !predicate(), Date() < deadline {
         await Task.yield()
     }

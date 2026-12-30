@@ -18,7 +18,7 @@ import Testing
 /// correct as ACTUAL shell script text executed by a real shell — the
 /// `UpdateSwapScriptTests` suite only asserts on the generated string.
 struct UpdateSwapScriptLiveIntegrationTests {
-    @Test func scriptFailsLoudlyWhenDMGMissingAndNeverTouchesBundle() throws {
+    @Test func scriptFailsLoudlyWhenDMGMissingAndNeverTouchesBundle() async throws {
         let scratchRoot = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("swap-smoke-\(UUID().uuidString)")
         let installDir = scratchRoot.appendingPathComponent("install")
@@ -44,7 +44,7 @@ struct UpdateSwapScriptLiveIntegrationTests {
         process.standardOutput = outPipe
         process.standardError = outPipe
         try process.run()
-        process.waitUntilExit()
+        await waitUntilExitOffPool(process)
 
         let output = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         print("SCRIPT OUTPUT:\n\(output)")
@@ -60,7 +60,7 @@ struct UpdateSwapScriptLiveIntegrationTests {
     /// `hdiutil create`, proving attach -> python3 plist parse -> rm -rf old
     /// -> cp -R new -> detach -> open actually replaces a throwaway bundle
     /// end to end. Never touches the real installed app.
-    @Test func scriptSwapsThrowawayBundleEndToEndWithRealDMG() throws {
+    @Test func scriptSwapsThrowawayBundleEndToEndWithRealDMG() async throws {
         let scratchRoot = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("swap-smoke-happy-\(UUID().uuidString)")
         let installDir = scratchRoot.appendingPathComponent("install")
@@ -109,7 +109,7 @@ struct UpdateSwapScriptLiveIntegrationTests {
         createDMG.standardOutput = Pipe()
         createDMG.standardError = Pipe()
         try createDMG.run()
-        createDMG.waitUntilExit()
+        await waitUntilExitOffPool(createDMG)
         #expect(createDMG.terminationStatus == 0)
 
         let script = UpdateSwapScript.generate(
@@ -130,7 +130,7 @@ struct UpdateSwapScriptLiveIntegrationTests {
         process.standardOutput = outPipe
         process.standardError = outPipe
         try process.run()
-        process.waitUntilExit()
+        await waitUntilExitOffPool(process)
 
         let output = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         print("HAPPY-PATH SCRIPT OUTPUT:\n\(output)")

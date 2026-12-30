@@ -192,8 +192,11 @@ struct IceServerAsyncResolveTests {
             gate.wait(timeout: 30)
             return [(family: AF_INET, address: "9.9.9.9")]
         }
+        // Empty proves the 0.2s timeout won over the blocked resolver.
         #expect(result.isEmpty)
-        #expect(Date().timeIntervalSince(start) < 3)
+        // Protects against a far-too-late timeout (resolver gives up at 30s);
+        // the margin absorbs timer and resume delay on a loaded machine.
+        #expect(Date().timeIntervalSince(start) < 20)
     }
 
     @Test func fastResolverResultReturnedUnchanged() async {
@@ -209,13 +212,15 @@ struct IceServerAsyncResolveTests {
         defer { gate.open() }
         var mainActorProgressed = false
         let ticker = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 50_000_000)
             mainActorProgressed = true
+            gate.open()
         }
-        // Resolver blocks ~0.6s on the semaphore; the main-actor ticker must
-        // finish (50ms) long before resolve returns (timeout 0.6s).
-        _ = await IceServerList.resolveStunAddresses(host: "h", timeout: 0.6) { _ in
-            gate.wait(timeout: 30)
+        // The resolver blocks until the main-actor ticker releases it, so
+        // resolving cannot finish first unless the main actor is blocked (then
+        // the gate gives up after 20s, inside the 60s resolve timeout). No
+        // timing race either way.
+        _ = await IceServerList.resolveStunAddresses(host: "h", timeout: 60) { _ in
+            gate.wait(timeout: 20)
             return []
         }
         #expect(mainActorProgressed)

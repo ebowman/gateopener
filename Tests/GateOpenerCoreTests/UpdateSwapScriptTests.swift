@@ -23,7 +23,7 @@ struct UpdateSwapScriptTests {
     /// actually produced. This is the ground truth for "is this quoting
     /// safe" — not a hand-rolled parser that could share the same blind
     /// spots as the code under test.
-    private func shellRoundTrip(_ quoted: String) throws -> String {
+    private func shellRoundTrip(_ quoted: String) async throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = ["-c", "printf '%s' \(quoted)"]
@@ -33,93 +33,93 @@ struct UpdateSwapScriptTests {
         process.standardError = Pipe() // discard
 
         try process.run()
-        process.waitUntilExit()
+        await waitUntilExitOffPool(process)
 
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    @Test func roundTripsPlainPath() throws {
+    @Test func roundTripsPlainPath() async throws {
         let input = "/Applications/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithSpaces() throws {
+    @Test func roundTripsPathWithSpaces() async throws {
         let input = "/Users/eric bowman/Applications/Gate Opener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithSingleQuote() throws {
+    @Test func roundTripsPathWithSingleQuote() async throws {
         let input = "/Users/eric's mac/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithDoubleQuote() throws {
+    @Test func roundTripsPathWithDoubleQuote() async throws {
         let input = "/Users/eric \"the boss\" bowman/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithBackslash() throws {
+    @Test func roundTripsPathWithBackslash() async throws {
         let input = "/Users/eric\\bowman/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithNewline() throws {
+    @Test func roundTripsPathWithNewline() async throws {
         let input = "/Users/eric\nbowman/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithCommandSubstitution() throws {
+    @Test func roundTripsPathWithCommandSubstitution() async throws {
         // The classic injection payload: if this were double-quoted (or
         // unquoted), $(...) would be executed by the shell. Single-quoting
         // must render it inert.
         let input = "/tmp/$(rm -rf ~)/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithSemicolon() throws {
+    @Test func roundTripsPathWithSemicolon() async throws {
         let input = "/tmp/foo; rm -rf /; echo pwned/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithLeadingDash() throws {
+    @Test func roundTripsPathWithLeadingDash() async throws {
         // A leading "-" could otherwise be misread as an option flag by
         // whatever command consumes the quoted word.
         let input = "-rf/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithMultipleAdjacentSingleQuotes() throws {
+    @Test func roundTripsPathWithMultipleAdjacentSingleQuotes() async throws {
         let input = "it''s ''weird''"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsEmptyString() throws {
+    @Test func roundTripsEmptyString() async throws {
         let input = ""
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithDollarSign() throws {
+    @Test func roundTripsPathWithDollarSign() async throws {
         let input = "/tmp/$HOME/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
-    @Test func roundTripsPathWithBacktick() throws {
+    @Test func roundTripsPathWithBacktick() async throws {
         let input = "/tmp/`whoami`/GateOpener.app"
         let quoted = UpdateSwapScript.shQuote(input)
-        #expect(try shellRoundTrip(quoted) == input)
+        #expect(try await shellRoundTrip(quoted) == input)
     }
 
     // MARK: - shQuote structural properties (independent of the shell)

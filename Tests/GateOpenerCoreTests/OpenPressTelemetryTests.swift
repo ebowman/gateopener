@@ -412,7 +412,7 @@ private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation =
         #expect(drain(OpenPressQueue(fileURL: url)) == [press().signal])
     }
 
-    @Test func contendedAppendDropsTheEntryWithoutWaiting() {
+    @Test func contendedAppendDropsTheEntryWithoutWaiting() async {
         let queue = OpenPressQueue(fileURL: url)
         queue.append(press(.widget))
         let fd = open(url.path, O_RDWR)
@@ -420,12 +420,16 @@ private func waitUntil(_ condition: () -> Bool, sourceLocation: SourceLocation =
         #expect(flock(fd, LOCK_EX) == 0)
         let returned = DispatchSemaphore(value: 0)
         let late = press(.shortcut)
-        DispatchQueue.global().async {
+        // A dedicated thread, not a GCD queue: under load a queued block may
+        // not start for seconds, which says nothing about `append`.
+        Thread {
             queue.append(late)
             returned.signal()
-        }
-        // Bounded: a blocking append fails here, then finishes on unlock.
-        #expect(returned.wait(timeout: .now() + 5) == .success)
+        }.start()
+        // A blocking append cannot return while the lock is held, so any
+        // finite bound catches it; 30s only absorbs a loaded machine.
+        let result = await offPool { returned.wait(timeout: .now() + 30) }
+        #expect(result == .success)
         flock(fd, LOCK_UN)
         close(fd)
         #expect(drain(queue) == [press(.widget).signal])

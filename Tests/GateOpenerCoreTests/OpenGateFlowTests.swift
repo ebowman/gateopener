@@ -643,19 +643,17 @@ struct OpenGateFlowTests {
         let store = WidgetSnapshotStore(defaults: defaults)
         let calls = LockedCounter()
         let release = DispatchSemaphore(value: 0)
+        let openReturned = LockedCounter()
         let started = Date()
 
         let outcome = await OpenGateFlow().run(
             currentState: .idle, gateName: nil, isReachable: true,
             open: {
                 calls.increment()
-                // Non-cancellable wait: blocks on a semaphore for up to 10s.
-                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-                    DispatchQueue.global().async {
-                        _ = release.wait(timeout: .now() + 10)
-                        c.resume()
-                    }
-                }
+                // Non-cancellable wait: blocks on a semaphore until released
+                // below (30s only if run() wrongly waits for this open).
+                await offPool { _ = release.wait(timeout: .now() + 30) }
+                openReturned.increment()
                 return .succeeded(at: Date())
             },
             snapshot: store, reloadTimelines: {},
@@ -664,7 +662,8 @@ struct OpenGateFlowTests {
         )
         let elapsed = Date().timeIntervalSince(started)
         #expect(outcome == .timedOut)
-        #expect(elapsed < 5.0)
+        // run() did not wait for the open: it is still blocked.
+        #expect(openReturned.value == 0)
         #expect(elapsed >= 0.4)
         // No second open() while the first may still be in flight.
         #expect(calls.value == 1)

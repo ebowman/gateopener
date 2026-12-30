@@ -150,7 +150,8 @@ struct IceServerCachedResolveTests {
         }
         #expect(result.source == .none)
         gate.open()
-        let deadline = Date().addingTimeInterval(5)
+        // Hang guard only: the late save is all that is checked, not its speed.
+        let deadline = Date().addingTimeInterval(30)
         while cache.load(host: "h").isEmpty, Date() < deadline {
             try await Task.sleep(nanoseconds: 10_000_000)
         }
@@ -168,7 +169,7 @@ struct IceServerCachedResolveTests {
             return []
         }
         gate.open()
-        returning.wait()
+        await offPool { returning.wait() }
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(flat(cache.load(host: "h")) == flat(old))
     }
