@@ -11,7 +11,7 @@ Sources fetched on 2026-12-29:
 | Question | Answer | Source |
 |---|---|---|
 | Do you or your third-party partners collect data from this app? | **Yes** | TD-Apple |
-| Data types | **Identifiers: Device ID** and **Usage Data: Product Interaction**, nothing else | TD-Apple (the SDK is used without a custom user identifier, so not "User ID") |
+| Data types | **Identifiers: Device ID** and **Usage Data: Product Interaction**, plus the two Diagnostics types below | TD-Apple (the SDK is used without a custom user identifier, so not "User ID") |
 | Device ID: used for | **Analytics** only | TD-Apple |
 | Device ID: linked to the user's identity? | **No** | TD-Apple |
 | Device ID: used for tracking? | **No** | TD-Apple, TD-FAQ |
@@ -26,15 +26,17 @@ tracking
 The opt-out switch does not make this data "optional to disclose": Apple's
 criteria for that (see Apple) are not met.
 
-## To decide before submitting
+## Diagnostics types (decided 2026-12-30)
 
-TelemetryDeck's guidance names only the two types above. GateOpener's own
-signals also carry failure categories and timing ranges, and Apple defines
-"Other Diagnostic Data" as "Any other data collected for the purposes of
-measuring technical diagnostics related to the app" and "Performance Data" as
-"Such as launch time, hang rate, or energy use" (Apple). Declaring one or both
-(Analytics, not linked, not tracking) would be the cautious reading. If you do,
-add the same types to the app's privacy manifest.
+TelemetryDeck's guidance names only Device ID and Product Interaction.
+GateOpener's own signals also carry failure categories and timing ranges, and
+Apple defines "Other Diagnostic Data" as "Any other data collected for the
+purposes of measuring technical diagnostics related to the app" and
+"Performance Data" as "Such as launch time, hang rate, or energy use" (Apple).
+Taking the cautious reading, the label also declares **Diagnostics: Performance
+Data** and **Diagnostics: Other Diagnostic Data**, each Analytics only, not
+linked, not used for tracking. The iOS and watch privacy manifests declare the
+same four types.
 
 ## Outside TelemetryDeck
 
